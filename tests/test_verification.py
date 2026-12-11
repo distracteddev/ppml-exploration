@@ -15,6 +15,7 @@ from ppml_hr.client import Device
 from ppml_hr.data import SIGNALS, generate_population
 from ppml_hr.features import build_examples
 from ppml_hr.server import Coordinator, FedConfig
+from ppml_hr.simulate import main
 from ppml_hr.verify import effect_bpm, noise_floor_mae
 
 # sha256 of generate_population(4, n_days=60, seed=0) signals, recorded before
@@ -158,3 +159,14 @@ def test_private_model_recovers_vigorous_exercise_effect_size(default_private_ru
 def test_private_model_learns_direction_at_default_size(default_private_run, effect):
     coord, devices, _ = default_private_run
     assert effect_bpm(coord.params, devices, INTERVENTIONS[effect]) > 0
+
+
+# ---- CLI report ------------------------------------------------------------------------
+
+def test_cli_verify_prints_floor_and_effects(capsys):
+    main(["--users", "60", "--days", "90", "--rounds", "2", "--eval-every", "2", "--min-participants", "5", "--verify"])
+    out = capsys.readouterr().out
+    assert "Verification against the generator's ground truth" in out
+    assert "noise floor (oracle)" in out
+    for effect in ("alcohol tonight", "1 h vigorous exercise", "+1 h sleep debt", "illness signature"):
+        assert effect in out

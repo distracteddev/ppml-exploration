@@ -44,8 +44,10 @@ here.
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest                         # 24 tests, ~6s
+.venv/bin/pytest                         # fast tests, ~13s
+.venv/bin/pytest -m slow                 # default-size verification, ~25s
 .venv/bin/ppml-hr --compare --show-transcript   # default threat model, ~1 min
+.venv/bin/ppml-hr --compare --verify     # check against the data's ground truth
 ```
 
 Useful flags: `--noise 1` (add differential privacy),
@@ -78,6 +80,7 @@ Mean absolute error on each user's most recent 20% of days, in bpm:
 
 | Predictor | MAE |
 |---|---|
+| Noise floor: an oracle that knows everything but tomorrow's random noise (see below) | 0.92 |
 | "Tomorrow = today" | 2.01 |
 | "Tomorrow = my 28-day average" | 1.91 |
 | **Federated + secure aggregation (default, 60 rounds)** | **1.29** |
@@ -99,6 +102,22 @@ in each round, so sampling does not hide anyone from it (see "Two epsilons"
 below). With 500 users, strong DP costs accuracy. Real deployments with 10^5+
 users get much smaller ε for the same accuracy, because the noise is shared
 across more people.
+
+### Verifying what the model learned
+
+Because the data is synthetic, the generator's ground truth (`UserData.truth`,
+simulation-only) gives answers that do not come from the model.
+`ppml-hr --verify` and `tests/test_verification.py` check two things:
+
+- **How close to achievable.** The noise floor is the MAE of an oracle that knows
+  every user's traits and hidden state and misses only tomorrow's fresh AR noise.
+  No predictor can beat it. It is slightly optimistic (the oracle also knows
+  tomorrow night's sleep and illness), so ratios to it overstate the gap a little.
+- **Learned for the right reasons.** Setting one input high, then low, on every
+  held-out day measures the effect the model has learned. Default run: alcohol
+  4.76 bpm (built in: 4.5), an hour of vigorous exercise 1.45 bpm (1.8); sleep
+  debt and the illness signature (temperature, respiration and SpO2 together)
+  both raise the prediction, as they should.
 
 The evaluation is itself federated: each device scores the model on its own
 held-out days and only the error *sums* go through secure aggregation.
@@ -212,6 +231,7 @@ src/ppml_hr/
   client.py    Device: local training/eval, protocol participant
   server.py    Coordinator: rounds, dropouts, transcript, federated evaluation
   simulate.py  CLI
+  verify.py    simulation-only checks against the generator's ground truth
 tests/         crypto/secagg/DP properties; learning and transcript checks
 ```
 

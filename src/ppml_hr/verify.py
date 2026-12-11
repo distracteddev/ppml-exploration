@@ -59,3 +59,28 @@ def effect_bpm(params: np.ndarray, devices: list[Device], change: dict[str, tupl
             X_high[:, i] = (high - spec.center) / spec.scale
         diffs.append(TARGET_SCALE * (model.predict(params, X_high) - model.predict(params, X_low)))
     return float(np.mean(np.concatenate(diffs)))
+
+
+# What the generator builds in (data.py), for the report. Expected bpm is the
+# population mean of the per-user sensitivity, or None where only the
+# direction is meaningful (the feature only approximates the generator's term).
+REPORTED_EFFECTS: tuple[tuple[str, dict[str, tuple[float, float]], float | None], ...] = (
+    ("alcohol tonight", {"alcohol": (0.0, 1.0)}, (2.0 + 7.0) / 2),
+    ("1 h vigorous exercise", {"hi_intensity_h": (0.0, 1.0)}, (0.01 + 0.05) / 2 * 60),
+    ("+1 h sleep debt", {"sleep_debt_7d": (0.5, 1.5)}, None),
+    ("illness signature", {"skin_temp_dev": (0.0, 0.45), "resp_rate_dev": (0.0, 1.4), "spo2_dev": (0.0, -1.0)}, None),
+)
+
+
+def report(params: np.ndarray, devices: list[Device], users: list[UserData], maes: dict[str, float]) -> str:
+    """A plain-text table: each predictor's MAE against the noise floor, then each effect against the generator."""
+    floor = noise_floor_mae(users)
+    lines = ["=== Verification against the generator's ground truth (simulation-only) ===",
+             f"  {'predictor':32s} {'MAE':>6} {'x floor':>8}",
+             f"  {'noise floor (oracle)':32s} {floor:6.3f} {1.0:8.2f}"]
+    lines += [f"  {name:32s} {mae:6.3f} {mae / floor:8.2f}" for name, mae in maes.items()]
+    lines += ["", f"  {'effect on tomorrow’s RHR (bpm)':32s} {'model':>6} {'built in':>8}"]
+    for name, change, expected in REPORTED_EFFECTS:
+        want = f"{expected:8.2f}" if expected is not None else f"{'> 0':>8}"
+        lines.append(f"  {name:32s} {effect_bpm(params, devices, change):6.2f} {want}")
+    return "\n".join(lines)

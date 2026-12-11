@@ -4,6 +4,7 @@
     ppml-hr --noise 1             # add user-level differential privacy on top
     ppml-hr --compare             # also train a centralised, non-private model for reference
     ppml-hr --show-transcript     # print what the server operator actually saw
+    ppml-hr --verify              # compare with the noise floor and the effects built into the data
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from .data import generate_population
 from .features import to_bpm
 from .secagg import KeyAdvert, UnmaskResponse
 from .server import Coordinator, FedConfig
+from .verify import report
 
 
 def centralised_baseline(devices: list[Device], epochs: int = 30, lr: float = 0.05, batch: int = 64, seed: int = 0) -> float:
@@ -89,6 +91,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compare", action="store_true", help="also train a centralised non-private model")
     ap.add_argument("--show-transcript", action="store_true")
+    ap.add_argument("--verify", action="store_true", help="check the model against the generator's ground truth")
     a = ap.parse_args(argv)
     cfg_kwargs = dict(
         sampling_rate=a.sampling_rate, clip=a.clip, noise_multiplier=a.noise, min_participants=a.min_participants,
@@ -103,7 +106,8 @@ def main(argv: list[str] | None = None) -> None:
 
     t0 = time.time()
     print(f"Generating {a.users} synthetic users x {a.days} days; each device builds its own features...")
-    devices = [Device(u, seed=a.seed * 100_003 + u.user_id) for u in generate_population(a.users, a.days, seed=a.seed)]
+    users = generate_population(a.users, a.days, seed=a.seed)
+    devices = [Device(u, seed=a.seed * 100_003 + u.user_id) for u in users]
     coord = Coordinator(devices, cfg)
 
     ev = coord.evaluate()
@@ -135,8 +139,13 @@ def main(argv: list[str] | None = None) -> None:
     else:
         print("Privacy: raw data stayed on devices; the operator saw only masked updates and their sum.")
         print("         No differential privacy (enable with --noise 1 or higher).")
+    maes = {"federated model": ev.mae_model}
     if a.compare:
-        print(f"Centralised, non-private reference: MAE {centralised_baseline(devices, seed=a.seed):.3f} bpm")
+        maes["centralised, non-private"] = centralised_baseline(devices, seed=a.seed)
+        print(f"Centralised, non-private reference: MAE {maes['centralised, non-private']:.3f} bpm")
+    if a.verify:
+        maes |= {"tomorrow = today": ev.mae_persistence, "tomorrow = my 28-day mean": ev.mae_baseline}
+        print("\n" + report(coord.params, devices, users, maes))
     if a.show_transcript:
         print_transcript_sample(coord)
     print(f"\nDone in {time.time() - t0:.0f}s.")
