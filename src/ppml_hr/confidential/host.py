@@ -12,6 +12,7 @@ import base64
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Mapping
 
 import numpy as np
 
@@ -59,11 +60,20 @@ class ConfidentialHost:
             raise RuntimeError("no enclave is currently running")
         return self._enclave
 
-    def launch_enclave(self, enclave_path: Path = GENUINE_ENCLAVE_PATH, debug: bool = False) -> EnclaveHandle:
+    def launch_enclave(
+        self,
+        enclave_path: Path = GENUINE_ENCLAVE_PATH,
+        debug: bool = False,
+        overrides: Mapping[str, bytes] | None = None,
+    ) -> EnclaveHandle:
         """Start the enclave OS process and obtain its host-side handle."""
         if self._enclave is not None:
             self._enclave.close()
-        self._enclave = self._launcher.launch(enclave_path=enclave_path, debug=debug)
+        self._enclave = self._launcher.launch(
+            enclave_path=enclave_path,
+            debug=debug,
+            overrides=overrides,
+        )
         return self._enclave
 
     def request_attestation(self, nonce: bytes, requester: str = "device") -> AttestationDocument:

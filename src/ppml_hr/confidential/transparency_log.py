@@ -1,14 +1,14 @@
-"""Build-time transparency log of audited enclave measurements.
+"""Build-time transparency log of audited enclave image measurements.
 
 Devices and KMS pin this allowlist (representing a reproducible-build
-transparency log such as Sigstore / Rekor or a published Nitro PCR0 value).
+transparency log such as Sigstore / Rekor or published Nitro PCR0-2 values).
 """
 
 from __future__ import annotations
 
-# SHA-256 of the audited src/ppml_hr/confidential/enclave.py image.
+# SHA-256 over sorted (relative_path, file_sha256) pairs of ENCLAVE_IMAGE_MANIFEST.
 GENUINE_ENCLAVE_MEASUREMENT_HEX = (
-    "9204a503d254e59ced077b7dd9167d444014e2eb45542a00ad22be5bb9e2049f"
+    "4d9801be5e890b83eb1682c60f9d389d8b27dd254f448de6683ae12b6002eb4f"
 )
 
 TRUSTED_MEASUREMENTS: frozenset[bytes] = frozenset(

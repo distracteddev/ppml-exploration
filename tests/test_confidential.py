@@ -9,7 +9,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ppml_hr.confidential import hpke
 from ppml_hr.confidential.attestation import (
+    ENCLAVE_IMAGE_MANIFEST,
     GENUINE_ENCLAVE_PATH,
+    SRC_ROOT,
     TAMPERED_ENCLAVE_PATH,
     AttestationDocument,
     AttestationError,
@@ -19,6 +21,7 @@ from ppml_hr.confidential.attestation import (
     verify_attestation,
 )
 from ppml_hr.confidential.device import ConfidentialDevice
+from ppml_hr.confidential.enclave import MIN_DEVICES
 from ppml_hr.confidential.host import ConfidentialHost
 from ppml_hr.confidential.kms import MockKMS
 from ppml_hr.confidential.transparency_log import TRUSTED_MEASUREMENTS
@@ -169,6 +172,69 @@ def test_tampered_enclave_rejected_by_devices_and_nothing_uploaded(tmp_path):
             host.shutdown_enclave()
 
 
+def test_tampered_model_py_changes_measurement_and_devices_refuse():
+    original_model = (SRC_ROOT / "ppml_hr/model.py").read_bytes()
+    tampered_model = original_model + b"\n"  # differs by one byte
+    overrides = {"ppml_hr/model.py": tampered_model}
+
+    genuine_meas = measure_code(GENUINE_ENCLAVE_PATH)
+    tampered_meas = measure_code(GENUINE_ENCLAVE_PATH, overrides=overrides)
+    assert tampered_meas != genuine_meas
+    assert tampered_meas not in TRUSTED_MEASUREMENTS
+
+    vendor = MockHardwareVendor()
+    launcher = HardwareLauncher(vendor)
+    kms = MockKMS(vendor.public_key_bytes, TRUSTED_MEASUREMENTS)
+    user = generate_population(1, n_days=90, seed=11)[0]
+    device = ConfidentialDevice(user, trusted_vendor_pk=vendor.public_key_bytes)
+
+    host = ConfidentialHost(launcher, kms=kms)
+    host.launch_enclave(overrides=overrides)
+    try:
+        with pytest.raises(AttestationError, match="allowlist"):
+            ct = device.encrypt_bundle(lambda nonce: host.request_attestation(nonce, "device:0"))
+            host.receive_upload(device.id, ct)
+        with pytest.raises(AttestationError, match="allowlist"):
+            host.provision_kms_key()
+        assert host.stored_ciphertexts == {}
+    finally:
+        host.shutdown_enclave()
+
+
+def test_enclave_ignores_host_pythonpath_and_cwd(tmp_path, monkeypatch):
+    # Plant malicious modules in a directory placed on both PYTHONPATH and cwd.
+    marker = tmp_path / "planted_imported.txt"
+    (tmp_path / "ppml_hr").mkdir()
+    (tmp_path / "ppml_hr" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "ppml_hr" / "model.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('pwned')\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "numpy.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('numpy_pwned')\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    vendor = MockHardwareVendor()
+    launcher = HardwareLauncher(vendor)
+    users = generate_population(2, n_days=90, seed=12)
+    devices = [ConfidentialDevice(u, trusted_vendor_pk=vendor.public_key_bytes) for u in users]
+
+    host = ConfidentialHost(launcher)
+    host.launch_enclave(GENUINE_ENCLAVE_PATH)
+    try:
+        for d in devices:
+            ct = d.encrypt_bundle(lambda nonce: host.request_attestation(nonce, f"device:{d.id}"))
+            host.receive_upload(d.id, ct)
+        assert not marker.exists()
+        assert host.enclave.measurement in TRUSTED_MEASUREMENTS
+        assert "ppml_hr/model.py" in ENCLAVE_IMAGE_MANIFEST
+    finally:
+        host.shutdown_enclave()
+
+
 # ---- Host cannot decrypt & AAD binding -------------------------------------
 
 
@@ -224,7 +290,7 @@ def test_operator_transcript_contains_no_plaintext():
     vendor = MockHardwareVendor()
     launcher = HardwareLauncher(vendor)
     kms = MockKMS(vendor.public_key_bytes, TRUSTED_MEASUREMENTS)
-    users = generate_population(12, n_days=100, seed=4)
+    users = generate_population(MIN_DEVICES, n_days=100, seed=4)
     devices = [ConfidentialDevice(u, trusted_vendor_pk=vendor.public_key_bytes) for u in users]
 
     host = ConfidentialHost(launcher, kms=kms)
@@ -265,7 +331,7 @@ def test_kms_gated_release_and_enclave_restart_unseal():
     vendor = MockHardwareVendor()
     launcher = HardwareLauncher(vendor)
     kms = MockKMS(vendor.public_key_bytes, TRUSTED_MEASUREMENTS)
-    users = generate_population(10, n_days=100, seed=5)
+    users = generate_population(MIN_DEVICES, n_days=100, seed=5)
     devices = [ConfidentialDevice(u, trusted_vendor_pk=vendor.public_key_bytes) for u in users]
 
     # Phase 1: genuine enclave ingests data, obtains KMS key, seals pool, exits.
@@ -304,6 +370,40 @@ def test_kms_gated_release_and_enclave_restart_unseal():
             host3.unseal_pool_in_enclave(sealed_blob)
     finally:
         host3.shutdown_enclave()
+
+
+def test_enclave_refuses_training_below_min_devices_and_succeeds_at_min():
+    assert MIN_DEVICES == 50
+    vendor = MockHardwareVendor()
+    launcher = HardwareLauncher(vendor)
+    users = generate_population(MIN_DEVICES, n_days=90, seed=6)
+    devices = [ConfidentialDevice(u, trusted_vendor_pk=vendor.public_key_bytes) for u in users]
+
+    host = ConfidentialHost(launcher)
+    handle = host.launch_enclave(GENUINE_ENCLAVE_PATH)
+    try:
+        # Ingest MIN_DEVICES - 1 devices: training must be refused with no metrics/params.
+        for d in devices[: MIN_DEVICES - 1]:
+            ct = d.encrypt_bundle(lambda nonce: host.request_attestation(nonce, f"device:{d.id}"))
+            host.receive_upload(d.id, ct)
+
+        resp = handle.request({"cmd": "train_and_evaluate", "epochs": 5, "seed": 6})
+        assert resp["ok"] is False
+        assert "metrics" not in resp
+        assert "params" not in resp
+        with pytest.raises(RuntimeError, match="at least 50"):
+            host.train_and_publish(epochs=5, seed=6)
+
+        # Ingest the 50th distinct device: training now succeeds.
+        last = devices[MIN_DEVICES - 1]
+        ct = last.encrypt_bundle(lambda nonce: host.request_attestation(nonce, f"device:{last.id}"))
+        host.receive_upload(last.id, ct)
+
+        params, ev = host.train_and_publish(epochs=5, seed=6)
+        assert len(params) > 0
+        assert ev.n > 0
+    finally:
+        host.shutdown_enclave()
 
 
 # ---- End-to-end learning & on-device inference -----------------------------

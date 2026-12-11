@@ -16,11 +16,11 @@ architecture, and how its components map to a production deployment on AWS Nitro
             v                                  +-----------+-----------+
 +-----------+-----------+                      |       MockKMS         |
 |   HardwareLauncher    |                      |  (32B data key;       |
-|  measures script file |                      |   gated on PCR/meas.) |
-+-----------+-----------+                      +-----------+-----------+
-            | spawns OS process + pipe                     ^
-            v                                              | challenge / att /
-+-----------+-----------------------------------+          | HPKE-wrapped data key
+|  measures manifest &  |                      |   gated on PCR/meas.) |
+|  stages into temp dir |                      +-----------+-----------+
++-----------+-----------+                                  ^
+            | spawns `python -I` OS process + pipe         | challenge / att /
+            v                                              | HPKE-wrapped data key
 |     Untrusted Host / Operator (host.py)       |----------+
 |  - relays attestation docs & KMS ciphertexts  |
 |  - stores device ciphertexts + sealed pool    |
@@ -39,10 +39,11 @@ architecture, and how its components map to a production deployment on AWS Nitro
 |  - predicts next-day RHR locally from params  |
 +-----------------------------------------------+
 
-Inside separate OS process (enclave.py):
+Inside separate `python -I` OS process (staged from measured manifest):
   [sk, pk] generated in-process (sk never leaves)
      -> decrypts device bundles (verifying AAD)
      -> unwraps KMS data key -> seals/unseals pooled dataset at rest
+     -> enforces MIN_DEVICES = 50 distinct devices before training
      -> trains 17->32->1 MLP centrally, evaluates on pooled held-out rows
      -> outputs ONLY model params (609 floats) and aggregate MAE/RMSE
 ```
@@ -74,10 +75,19 @@ Inside separate OS process (enclave.py):
 
 ### What this local simulation does NOT model
 
-- **True hardware memory isolation:** The enclave runs as a separate OS subprocess
-  on macOS; a real root user on this Mac could inspect `/proc`/memory or attach a
-  debugger, whereas hardware TEEs (Nitro, SEV-SNP, TDX) encrypt and isolate enclave
-  RAM at the CPU/hypervisor level.
+- **True hardware memory isolation:** The enclave runs as a separate `python -I`
+  OS subprocess in a staged private temporary directory on macOS; a real root
+  user on this Mac could inspect process memory or attach a debugger, whereas
+  hardware TEEs (Nitro, SEV-SNP, TDX) encrypt and isolate enclave RAM at the
+  CPU/hypervisor level.
+- **Unmeasured interpreter and third-party packages:** `ENCLAVE_IMAGE_MANIFEST`
+  measures every repository source file loaded by the enclave (`enclave.py`,
+  `enclave_runtime.py`, `attestation.py`, `hpke.py`, `kms.py`, `model.py`,
+  `features.py`, `data.py`, and `__init__.py` files), and `python -I` ignores
+  `PYTHONPATH`, user site-packages, and `cwd`. However, the Python interpreter
+  binary, stdlib, `numpy`, and `cryptography` remain unmeasured. On real AWS
+  Nitro Enclaves, the entire Enclave Image File (EIF)—kernel, rootfs, Python
+  runtime, and all dependencies—is measured into `PCR0–2`.
 - **Side channels:** Timing, cache-line, page-fault, power, and speculative-execution
   side channels are out of scope.
 - **Vendor PKI & key revocation:** `MockHardwareVendor` uses a single pinned Ed25519
@@ -86,9 +96,17 @@ Inside separate OS process (enclave.py):
 - **Rollback protection for sealed state:** A malicious host could replay an older
   `sealed_pool` blob to a restarted enclave unless a monotonic counter or version
   binding is added.
+- **Cohort differencing across repeated runs:** The enclave enforces
+  `MIN_DEVICES = 50` (pinned inside the measured enclave code so the host cannot
+  lower it), preventing single-user or tiny-cohort metric extraction in one run.
+  However, an operator who controls which ciphertexts are fed into fresh
+  enclaves across *repeated* runs on overlapping cohorts (differencing, e.g.
+  cohort $S$ vs. $S \cup \{u\}$) can still infer information about $u$. A
+  production system would add rate limits, an append-only / verifiable ingestion
+  log, or differential privacy.
 - **Output privacy (DP vs. TEE):** Confidential computing hides *training inputs and
   intermediate state* from the operator, but the **published 609-parameter model
-  itself is un-noised**. Unlike `ppml-hr` with DP (`ε = 6.61`), a TEE alone does
+  itself is un-noised**. Unlike `ppml-hr --noise 1`, a TEE alone does
   not bound membership inference from the final weights unless DP-SGD is also run
   inside the enclave.
 
@@ -96,7 +114,7 @@ Inside separate OS process (enclave.py):
 
 | Simulation component | AWS Nitro Enclaves equivalent |
 |---|---|
-| `measure_code(enclave.py)` (SHA-256) | Nitro Enclave Image File (EIF) measurements: `PCR0` (enclave image), `PCR1` (Linux kernel/bootstrap), `PCR2` (application) |
+| `measure_image_bytes(ENCLAVE_IMAGE_MANIFEST)` (SHA-256) | Nitro Enclave Image File (EIF) measurements: `PCR0` (enclave image), `PCR1` (Linux kernel/bootstrap), `PCR2` (application) |
 | `transparency_log.py` (`TRUSTED_MEASUREMENTS`) | Reproducible EIF build (`nitro-cli build-enclave`) with expected `PCR0` published to a transparency log (e.g. Sigstore/Rekor) and pinned by clients |
 | `MockHardwareVendor` + `AttestationDocument` | AWS Nitro Hypervisor + `/dev/nsm` CBOR/COSE attestation signed by the AWS Nitro Root CA, carrying PCRs, enclave public key, user nonce, timestamp, and debug state |
 | `HardwareLauncher` + stdin/stdout JSON pipe | `nitro-cli run-enclave` + `AF_VSOCK` local stream socket (Nitro enclaves have no external NIC, disk, or interactive shell; all I/O traverses `vsock` via the untrusted parent EC2 host) |
@@ -112,8 +130,8 @@ seed 0, 19,351 held-out examples**):
 |---|---|---|---|---|---|
 | Persistence (`tomorrow = today`) | — | 2.011 | — | — | None (trivial baseline) |
 | Personal 28-day mean | — | 1.906 | — | — | Local only |
-| Federated + SecAgg + DP (`ε = 6.61, δ = 1e-5`, 60 rounds) | `ppml-hr --compare` | 1.315 | 1.691 | 50s | Cryptographic hiding of per-device updates + formal `(ε, δ)`-DP on released model |
-| Federated + SecAgg, no DP (60 rounds) | `ppml-hr --noise 0` | 1.293 | 1.666 | 49s | Server sees only round-level aggregate updates; no DP bound on final model |
+| Federated + SecAgg, no DP (default, 60 rounds) | `ppml-hr --compare` | 1.293 | 1.666 | 49s | Server sees only round-level aggregate updates; no DP bound on final model |
+| Federated + SecAgg + DP (`σ = 1, ε = 6.61, δ = 1e-5`, 60 rounds) | `ppml-hr --noise 1` | 1.315 | 1.691 | 50s | Cryptographic hiding of per-device updates + formal `(ε, δ)`-DP on released model |
 | **Confidential computing (attested enclave)** | `ppml-hr-cc` | **1.215** | **1.582** | **8.85s** | Raw data & training state hidden from host by attested TEE; no DP on final model |
 | Centralised, non-private reference | `ppml-hr --compare` | 1.215 | — | — | None (host sees all raw features) |
 

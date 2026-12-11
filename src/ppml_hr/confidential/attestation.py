@@ -1,51 +1,109 @@
-"""Mock hardware vendor, reproducible code measurement, attestation, and launcher.
+"""Mock hardware vendor, image manifest measurement, attestation, and isolated launcher.
 
 Models a hardware root of trust (like AWS Nitro Hypervisor + Nitro Root CA):
-- ``MockHardwareVendor`` holds an Ed25519 root keypair. Devices and KMS pin its
-  public key.
-- ``HardwareLauncher`` is the only component that obtains signed
-  attestations from the vendor, and it measures the exact enclave source file
-  actually launched in a separate OS process.
-- ``verify_attestation`` checks the vendor signature, allowlisted measurement,
-  freshness of timestamp, device nonce match, and ``debug is False``.
+- ``ENCLAVE_IMAGE_MANIFEST`` enumerates every repository source file loaded by
+  the enclave process.
+- ``measure_image_bytes`` computes a deterministic SHA-256 over the sorted
+  ``(relative_path, file_sha256)`` pairs.
+- ``HardwareLauncher`` stages exactly those measured bytes into a fresh private
+  temporary directory and launches the enclave with ``python -I`` so host
+  ``PYTHONPATH``, user site-packages, and ``cwd`` are ignored.
+- ``MockHardwareVendor`` holds an Ed25519 root keypair and signs attestations
+  only for the exact image measurement and public key of a launched enclave.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Mapping
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+SRC_ROOT = Path(__file__).resolve().parents[2]
+ENCLAVE_ENTRYPOINT = "ppml_hr/confidential/enclave.py"
 GENUINE_ENCLAVE_PATH = Path(__file__).with_name("enclave.py")
 TAMPERED_ENCLAVE_PATH = Path(__file__).with_name("enclave_tampered.py")
+
+ENCLAVE_IMAGE_MANIFEST: tuple[str, ...] = tuple(
+    sorted((
+        "ppml_hr/__init__.py",
+        "ppml_hr/data.py",
+        "ppml_hr/features.py",
+        "ppml_hr/model.py",
+        "ppml_hr/confidential/__init__.py",
+        "ppml_hr/confidential/attestation.py",
+        "ppml_hr/confidential/hpke.py",
+        "ppml_hr/confidential/kms.py",
+        "ppml_hr/confidential/enclave_runtime.py",
+        "ppml_hr/confidential/enclave.py",
+    ))
+)
 
 
 class AttestationError(RuntimeError):
     """Raised when attestation verification fails."""
 
 
-def measure_code(path: Path) -> bytes:
-    """Compute a deterministic SHA-256 measurement over an enclave source file."""
-    data = Path(path).read_bytes()
-    return hashlib.sha256(data).digest()
+def load_image_files(
+    root: Path = SRC_ROOT,
+    overrides: Mapping[str, bytes] | None = None,
+) -> dict[str, bytes]:
+    """Read every manifest file from ``root``, applying any byte overrides."""
+    extra = set(overrides or ()) - set(ENCLAVE_IMAGE_MANIFEST)
+    if extra:
+        raise ValueError(f"overrides contain paths outside ENCLAVE_IMAGE_MANIFEST: {sorted(extra)}")
+    files: dict[str, bytes] = {}
+    for rel_path in ENCLAVE_IMAGE_MANIFEST:
+        if overrides is not None and rel_path in overrides:
+            files[rel_path] = bytes(overrides[rel_path])
+        else:
+            files[rel_path] = (Path(root) / rel_path).read_bytes()
+    return files
+
+
+def measure_image_bytes(files: Mapping[str, bytes]) -> bytes:
+    """Compute SHA-256 over sorted ``(relative_path, file_sha256)`` pairs."""
+    if tuple(sorted(files)) != ENCLAVE_IMAGE_MANIFEST:
+        missing = set(ENCLAVE_IMAGE_MANIFEST) - set(files)
+        extra = set(files) - set(ENCLAVE_IMAGE_MANIFEST)
+        raise ValueError(f"image manifest mismatch (missing={sorted(missing)}, extra={sorted(extra)})")
+    h = hashlib.sha256()
+    for rel_path in ENCLAVE_IMAGE_MANIFEST:
+        file_digest = hashlib.sha256(files[rel_path]).digest()
+        rel_bytes = rel_path.encode("utf-8")
+        h.update(struct.pack(">I", len(rel_bytes)))
+        h.update(rel_bytes)
+        h.update(file_digest)
+    return h.digest()
+
+
+def measure_code(
+    enclave_path: Path = GENUINE_ENCLAVE_PATH,
+    overrides: Mapping[str, bytes] | None = None,
+) -> bytes:
+    """Compute the manifest measurement for an enclave image."""
+    merged = dict(overrides or {})
+    resolved = Path(enclave_path).resolve()
+    if resolved != GENUINE_ENCLAVE_PATH.resolve() and ENCLAVE_ENTRYPOINT not in merged:
+        merged[ENCLAVE_ENTRYPOINT] = resolved.read_bytes()
+    return measure_image_bytes(load_image_files(overrides=merged))
 
 
 @dataclass(frozen=True)
 class AttestationDocument:
     """Hardware-signed statement binding enclave code measurement and public key."""
 
-    measurement: bytes  # 32-byte SHA-256
+    measurement: bytes  # 32-byte SHA-256 over manifest
     enclave_public_key: bytes  # 32-byte raw X25519 public key
     nonce: bytes
     timestamp: float
@@ -131,12 +189,14 @@ class EnclaveHandle:
     def __init__(
         self,
         proc: subprocess.Popen[str],
+        stage_dir: tempfile.TemporaryDirectory[str],
         measurement: bytes,
         enclave_public_key: bytes,
         vendor: MockHardwareVendor,
         debug: bool,
     ):
         self._proc = proc
+        self._stage_dir = stage_dir
         self._measurement = measurement
         self._enclave_public_key = enclave_public_key
         self._vendor = vendor
@@ -146,6 +206,10 @@ class EnclaveHandle:
     @property
     def pid(self) -> int:
         return self._proc.pid
+
+    @property
+    def measurement(self) -> bytes:
+        return self._measurement
 
     def get_attestation(self, nonce: bytes) -> AttestationDocument:
         """Ask the hardware platform to attest the launched enclave with ``nonce``."""
@@ -187,6 +251,7 @@ class EnclaveHandle:
             for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
                 if stream is not None:
                     stream.close()
+            self._stage_dir.cleanup()
 
     def __enter__(self) -> "EnclaveHandle":
         return self
@@ -196,43 +261,66 @@ class EnclaveHandle:
 
 
 class HardwareLauncher:
-    """Launches an enclave script in a separate OS process and measures its code."""
+    """Stages measured enclave image bytes into a private temp dir and launches with ``python -I``."""
 
     def __init__(self, vendor: MockHardwareVendor):
         self._vendor = vendor
 
-    def launch(self, enclave_path: Path = GENUINE_ENCLAVE_PATH, debug: bool = False) -> EnclaveHandle:
-        script = Path(enclave_path).resolve()
-        measurement = measure_code(script)
-        env = os.environ.copy()
-        src_root = str(Path(__file__).resolve().parents[2])
-        env["PYTHONPATH"] = src_root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        proc = subprocess.Popen(
-            [sys.executable, str(script)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-        )
-        assert proc.stdout is not None
-        ready_line = proc.stdout.readline()
-        if not ready_line:
-            stderr = proc.stderr.read() if proc.stderr else ""
-            proc.kill()
-            raise RuntimeError(f"enclave failed to start: {stderr!r}")
-        ready = json.loads(ready_line)
-        if ready.get("type") != "ready":
-            proc.kill()
-            raise RuntimeError(f"unexpected enclave handshake: {ready!r}")
-        enclave_pk = bytes.fromhex(ready["public_key"])
-        return EnclaveHandle(
-            proc=proc,
-            measurement=measurement,
-            enclave_public_key=enclave_pk,
-            vendor=self._vendor,
-            debug=debug,
-        )
+    def launch(
+        self,
+        enclave_path: Path = GENUINE_ENCLAVE_PATH,
+        debug: bool = False,
+        overrides: Mapping[str, bytes] | None = None,
+    ) -> EnclaveHandle:
+        merged_overrides = dict(overrides or {})
+        resolved = Path(enclave_path).resolve()
+        if resolved != GENUINE_ENCLAVE_PATH.resolve() and ENCLAVE_ENTRYPOINT not in merged_overrides:
+            merged_overrides[ENCLAVE_ENTRYPOINT] = resolved.read_bytes()
+
+        files = load_image_files(overrides=merged_overrides)
+        measurement = measure_image_bytes(files)
+
+        stage_dir = tempfile.TemporaryDirectory(prefix="ppml_hr_enclave_")
+        stage_root = Path(stage_dir.name)
+        try:
+            for rel_path, content in files.items():
+                dest = stage_root / rel_path
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(content)
+
+            entry = stage_root / ENCLAVE_ENTRYPOINT
+            proc = subprocess.Popen(
+                [sys.executable, "-I", str(entry)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                cwd=str(stage_root),
+            )
+            assert proc.stdout is not None
+            ready_line = proc.stdout.readline()
+            if not ready_line:
+                stderr = proc.stderr.read() if proc.stderr else ""
+                proc.kill()
+                proc.wait(timeout=5)
+                raise RuntimeError(f"enclave failed to start: {stderr!r}")
+            ready = json.loads(ready_line)
+            if ready.get("type") != "ready":
+                proc.kill()
+                proc.wait(timeout=5)
+                raise RuntimeError(f"unexpected enclave handshake: {ready!r}")
+            enclave_pk = bytes.fromhex(ready["public_key"])
+            return EnclaveHandle(
+                proc=proc,
+                stage_dir=stage_dir,
+                measurement=measurement,
+                enclave_public_key=enclave_pk,
+                vendor=self._vendor,
+                debug=debug,
+            )
+        except Exception:
+            stage_dir.cleanup()
+            raise
 
 
 def verify_attestation(

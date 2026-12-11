@@ -35,9 +35,11 @@ keeps outside third parties out.
 An alternative that fits the default goal is **confidential computing**:
 devices encrypt their data to an attested hardware enclave (AWS Nitro
 Enclaves, Azure confidential VMs, GCP Confidential Space) and the model is
-trained centrally inside it. That reaches centralised accuracy (1.22 bpm) but
-means trusting the hardware vendor and the cloud provider. It is not built
-here.
+trained centrally inside it. That reaches centralised accuracy (1.22 bpm) at
+the cost of trusting the hardware vendor, the cloud provider, and the audited
+enclave code. A faithful local simulation is included here as `ppml-hr-cc`
+(`src/ppml_hr/confidential/`); see
+[docs/confidential-computing.md](docs/confidential-computing.md).
 
 ## Quick start
 
@@ -221,9 +223,8 @@ tests/         crypto/secagg/DP properties; learning and transcript checks
 - **Sequence models:** a small GRU over the last 14 days instead of hand-made rolling features.
 - **Malicious-server hardening:** signatures, consistency checks, verifiable sampling.
 - **Discrete distributed DP** (Kairouz et al., 2021) instead of continuous Gaussian.
-- **Alternatives to compare:** a trusted execution environment (the server
-  trains inside an attested enclave — now implemented as `ppml-hr-cc` in
-  `src/ppml_hr/confidential/`, see [docs/confidential-computing.md](docs/confidential-computing.md)),
+- **Alternatives to compare:** confidential computing (implemented as
+  `ppml-hr-cc`; see [docs/confidential-computing.md](docs/confidential-computing.md)),
   or homomorphic encryption for inference as well as training.
 - **Attacks:** membership inference against the DP and non-DP models, to see
   what ε buys in practice.
