@@ -90,3 +90,35 @@ def tradeoff(sigmas: Sequence[float], seeds: int, population: Callable[..., list
         futures = [pool.submit(_run, st, k, population, base) for st, k in jobs]
         runs = [f.result() for f in futures]
     return [Row(st, tuple(runs[i * seeds:(i + 1) * seeds])) for i, st in enumerate(settings)]
+
+
+def _mean_range(xs: Sequence[float], fmt: str) -> str:
+    return f"{sum(xs) / len(xs):{fmt}} [{min(xs):{fmt}}-{max(xs):{fmt}}]"
+
+
+def format_table(rows: Sequence[Row], title: str) -> str:
+    """One line per setting: both epsilons, then mean [min-max] across seeds of each score."""
+    n = len(rows[0].runs)
+    width = {name: max(len(name), 16) for name, _, _ in REPORTED_EFFECTS}
+    lines = [f"=== {title} ===",
+             "  mean [min-max] over seeds. Effects in bpm; for the last two, the seeds where the effect is positive.",
+             f"  {'setting':26s} {'eps hold':>8} {'eps oper':>8}  {'MAE (bpm)':19s}  {'x noise floor':16s}"
+             + "".join(f"  {name:{width[name]}s}" for name, _, _ in REPORTED_EFFECTS),
+             f"  {'built into the data':26s} {'':17s}  {'':19s}  {'':16s}"
+             + "".join(f"  {f'{want:.2f}' if want is not None else '> 0':{width[name]}s}"
+                       for name, _, want in REPORTED_EFFECTS).rstrip()]
+    for row in rows:
+        st, runs = row.setting, row.runs
+        label = (f"no DP, {st.rounds} rounds" if st.sigma == 0
+                 else f"sigma {st.sigma:g}, {st.rounds} rounds, <= {st.max_rounds_per_device}")
+        eps = (f"{'-':>8} {'-':>8}" if st.sigma == 0
+               else f"{row.release_epsilon:8.2f} {row.operator_epsilon:8.2f}")
+        line = (f"  {label:26s} {eps}  {_mean_range([r.mae for r in runs], '.3f'):19s}"
+                f"  {_mean_range([r.floor_ratio for r in runs], '.2f'):16s}")
+        for name, _, want in REPORTED_EFFECTS:
+            cell = (_mean_range([r.effects[name] for r in runs], '.2f') if want is not None
+                    else f"{sum(r.effects[name] > 0 for r in runs)}/{n}")
+            line += f"  {cell:{width[name]}s}"
+        lines.append(line.rstrip())
+    lines.append("  DP noise comes from OS entropy, so DP rows vary slightly between invocations.")
+    return "\n".join(lines)

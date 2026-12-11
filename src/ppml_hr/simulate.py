@@ -5,12 +5,14 @@
     ppml-hr --compare             # also train a centralised, non-private model for reference
     ppml-hr --show-transcript     # print what the server operator actually saw
     ppml-hr --verify              # compare with the noise floor and the effects built into the data
+    ppml-hr --tradeoff            # train with and without DP on several seeds and compare (several minutes)
 """
 
 from __future__ import annotations
 
 import argparse
 import time
+from functools import partial
 
 import numpy as np
 
@@ -20,6 +22,7 @@ from .data import generate_population
 from .features import to_bpm
 from .secagg import KeyAdvert, UnmaskResponse
 from .server import Coordinator, FedConfig
+from .tradeoff import format_table, tradeoff
 from .verify import report
 
 
@@ -72,7 +75,7 @@ def print_transcript_sample(coord: Coordinator, n_vals: int = 4) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--users", type=int, default=500)
+    ap.add_argument("--users", type=int, default=None, help="default 500; 1000 with --tradeoff")
     ap.add_argument("--days", type=int, default=240)
     ap.add_argument("--rounds", type=int, default=60)
     ap.add_argument("--sampling-rate", type=float, default=0.1)
@@ -92,7 +95,20 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--compare", action="store_true", help="also train a centralised non-private model")
     ap.add_argument("--show-transcript", action="store_true")
     ap.add_argument("--verify", action="store_true", help="check the model against the generator's ground truth")
+    ap.add_argument("--tradeoff", action="store_true",
+                    help="sweep DP settings over several seeds and compare privacy with accuracy "
+                         "(uses each sigma's own rounds and per-device cap; --rounds and --max-rounds-per-device are ignored)")
+    ap.add_argument("--sigmas", default="0,1,2,3", help="with --tradeoff: noise multipliers to compare (0 = no DP)")
+    ap.add_argument("--seeds", type=int, default=5, help="with --tradeoff: seeds per setting, 0..N-1")
     a = ap.parse_args(argv)
+    if a.users is None:
+        # The sweep defaults to a larger population: at 500 users seed-to-seed
+        # MAE noise is about half the cost of sigma = 1, too close to compare settings.
+        a.users = 1000 if a.tradeoff else 500
+    if a.tradeoff:
+        for flag in ("verify", "compare", "show_transcript"):
+            if getattr(a, flag):
+                ap.error(f"--tradeoff cannot be combined with --{flag.replace('_', '-')}")
     cfg_kwargs = dict(
         sampling_rate=a.sampling_rate, clip=a.clip, noise_multiplier=a.noise, min_participants=a.min_participants,
         max_colluders=a.max_colluders, max_rounds_per_device=a.max_rounds_per_device,
@@ -103,6 +119,21 @@ def main(argv: list[str] | None = None) -> None:
         cfg = FedConfig(**cfg_kwargs)
     except ValueError as e:
         ap.error(str(e))
+
+    if a.tradeoff:
+        try:
+            sigmas = [float(s) for s in a.sigmas.split(",")]
+        except ValueError:
+            ap.error(f"--sigmas must be comma-separated numbers, not {a.sigmas!r}")
+        if a.seeds < 1:
+            ap.error("--seeds must be at least 1")
+        t0 = time.time()
+        print(f"Training {len(sigmas)} settings x {a.seeds} seeds on {a.users} users x {a.days} days, in parallel...")
+        rows = tradeoff(sigmas, a.seeds, partial(generate_population, a.users, a.days), base=cfg)
+        title = f"Privacy/utility trade-off: {a.users} users x {a.days} days, seeds 0-{a.seeds - 1} (simulation-only)"
+        print(format_table(rows, title))
+        print(f"\nDone in {time.time() - t0:.0f}s.")
+        return
 
     t0 = time.time()
     print(f"Generating {a.users} synthetic users x {a.days} days; each device builds its own features...")

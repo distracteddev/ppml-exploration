@@ -11,6 +11,7 @@ import pytest
 from ppml_hr.client import Device
 from ppml_hr.data import generate_population
 from ppml_hr.server import Coordinator, FedConfig
+from ppml_hr.simulate import main
 from ppml_hr.tradeoff import tradeoff
 from ppml_hr.verify import REPORTED_EFFECTS, effect_bpm, noise_floor_mae
 
@@ -66,3 +67,25 @@ def test_a_run_is_scored_against_the_noise_floor_and_the_built_in_effects(small_
     assert run.floor_ratio == pytest.approx(coord.evaluate().mae_model / noise_floor_mae(users))
     assert run.effects == {name: pytest.approx(effect_bpm(coord.params, devices, change))
                            for name, change, _ in REPORTED_EFFECTS}
+
+
+# ---- CLI -------------------------------------------------------------------------------
+
+SMALL_CLI = ["--users", "60", "--days", "90", "--sampling-rate", "0.3", "--min-participants", "5",
+             "--server-lr", "0.2", "--momentum", "0"]
+
+
+def test_cli_tradeoff_prints_one_row_per_setting(capsys):
+    main(["--tradeoff", "--sigmas", "0,2", "--seeds", "2", *SMALL_CLI])
+    out = capsys.readouterr().out
+    assert "Privacy/utility trade-off" in out
+    assert "seeds 0-1" in out
+    rows = [line for line in out.splitlines() if line.lstrip().startswith(("no DP", "sigma"))]
+    assert [r.split()[0:2] for r in rows] == [["no", "DP,"], ["sigma", "2,"]]
+
+
+@pytest.mark.parametrize("other", ["--verify", "--compare", "--show-transcript"])
+def test_cli_tradeoff_refuses_flags_that_belong_to_a_single_run(other, capsys):
+    with pytest.raises(SystemExit):
+        main(["--tradeoff", other])
+    assert f"--tradeoff cannot be combined with {other}" in capsys.readouterr().err
