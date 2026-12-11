@@ -132,8 +132,8 @@ def test_effect_rejects_unknown_feature():
 # ---- Default-size run (slow) -----------------------------------------------------------
 
 @pytest.fixture(scope="module")
-def default_private_run():
-    """The run `ppml-hr` does with default settings: 500 users, 240 days, 60 rounds, epsilon ~ 6.6."""
+def default_federated_run():
+    """The run `ppml-hr` does with default settings: 500 users, 240 days, 60 rounds, no DP."""
     users = generate_population(500, 240, seed=0)
     devices = [Device(u, seed=u.user_id) for u in users]
     coord = Coordinator(devices, FedConfig())
@@ -143,40 +143,40 @@ def default_private_run():
 
 
 @pytest.mark.slow
-def test_private_model_recovers_alcohol_effect_size(default_private_run):
-    coord, devices, _ = default_private_run
+def test_federated_model_recovers_alcohol_effect_size(default_federated_run):
+    coord, devices, _ = default_federated_run
     assert effect_bpm(coord.params, devices, INTERVENTIONS["alcohol"]) == pytest.approx(ALCOHOL_BPM, rel=0.4)
 
 
 @pytest.mark.slow
-def test_private_model_recovers_vigorous_exercise_effect_size(default_private_run):
-    coord, devices, _ = default_private_run
+def test_federated_model_recovers_vigorous_exercise_effect_size(default_federated_run):
+    coord, devices, _ = default_federated_run
     assert effect_bpm(coord.params, devices, INTERVENTIONS["vigorous_1h"]) == pytest.approx(VIGOROUS_1H_BPM, rel=0.5)
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("effect", ["sleep_debt_1h", "illness_signature"])
-def test_private_model_learns_direction_at_default_size(default_private_run, effect):
-    coord, devices, _ = default_private_run
+def test_federated_model_learns_direction_at_default_size(default_federated_run, effect):
+    coord, devices, _ = default_federated_run
     assert effect_bpm(coord.params, devices, INTERVENTIONS[effect]) > 0
 
 
-# Provisional thresholds: measured ratios at default settings were 1.38-1.44x
-# (private) and 1.30-1.32x (centralised) over seeds 0-2, plus a margin. They
+# Provisional thresholds: measured ratios at default settings (no DP) were 1.36-1.40x
+# (federated) and 1.30-1.32x (centralised) over seeds 0-2, plus a margin. They
 # guard against regressions; they are not derived from theory.
-MAX_PRIVATE_FLOOR_RATIO = 1.50
+MAX_FEDERATED_FLOOR_RATIO = 1.45
 MAX_CENTRALISED_FLOOR_RATIO = 1.40
 
 
 @pytest.mark.slow
-def test_private_model_is_within_threshold_of_noise_floor(default_private_run):
-    coord, _, users = default_private_run
-    assert coord.evaluate().mae_model / noise_floor_mae(users) <= MAX_PRIVATE_FLOOR_RATIO
+def test_federated_model_is_within_threshold_of_noise_floor(default_federated_run):
+    coord, _, users = default_federated_run
+    assert coord.evaluate().mae_model / noise_floor_mae(users) <= MAX_FEDERATED_FLOOR_RATIO
 
 
 @pytest.mark.slow
-def test_centralised_model_is_within_threshold_of_noise_floor(default_private_run):
-    _, devices, users = default_private_run
+def test_centralised_model_is_within_threshold_of_noise_floor(default_federated_run):
+    _, devices, users = default_federated_run
     assert centralised_baseline(devices, seed=0) / noise_floor_mae(users) <= MAX_CENTRALISED_FLOOR_RATIO
 
 

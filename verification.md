@@ -98,12 +98,12 @@ illness, so ratios to it slightly overstate the gap.
 | `test_noise_floor_matches_gaussian_closed_form` | The floor equals E\|N(0, s²)\| = s·√(2/π) with s ~ U(0.7, 1.6) from the generator spec (~0.918 bpm), within 5% |
 | `test_noise_floor_needs_truth` | It refuses to run without ground truth instead of returning nonsense |
 
-Measured at default settings (seeds 0–2): private model 1.38–1.44× the floor, centralised
+Measured at default settings (no DP, seeds 0–2): federated model 1.36–1.40× the floor, centralised
 non-private model 1.30–1.32×, naive predictors about 2×.
 
 | Check (slow) | Fails if |
 |---|---|
-| `test_private_model_is_within_threshold_of_noise_floor` | private model MAE > 1.50× the floor |
+| `test_federated_model_is_within_threshold_of_noise_floor` | federated model MAE > 1.45× the floor |
 | `test_centralised_model_is_within_threshold_of_noise_floor` | centralised model MAE > 1.40× the floor |
 
 These thresholds are provisional: the measured ratios plus a margin, set to catch regressions.
@@ -128,7 +128,8 @@ features arbitrarily, so no single one of them is a fair test.
 Supporting checks: `test_effect_of_a_feature_the_model_ignores_is_zero` (all-zero parameters give
 exactly zero effect) and `test_effect_rejects_unknown_feature`.
 
-Default run: alcohol 4.76 bpm, exercise 1.45 bpm, sleep debt +0.35 bpm, illness signature +1.41 bpm.
+Default run (no DP, seed 0): alcohol 4.45 bpm, exercise 1.33 bpm, sleep debt +0.28 bpm, illness
+signature +1.46 bpm.
 An untrained model gives about 0.06 and 0.0007 bpm for alcohol and exercise, so the slow checks can
 fail.
 

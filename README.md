@@ -115,7 +115,7 @@ simulation-only) gives answers that do not come from the model.
   tomorrow night's sleep and illness), so ratios to it overstate the gap a little.
 - **Learned for the right reasons.** Setting one input high, then low, on every
   held-out day measures the effect the model has learned. Default run: alcohol
-  4.76 bpm (built in: 4.5), an hour of vigorous exercise 1.45 bpm (1.8); sleep
+  4.45 bpm (built in: 4.5), an hour of vigorous exercise 1.33 bpm (1.8); sleep
   debt and the illness signature (temperature, respiration and SpO2 together)
   both raise the prediction, as they should.
 
