@@ -96,7 +96,8 @@ def load_pmdata(root: Path) -> list[UserData]:
         for rec in _read_json(f / "very_active_minutes.json"):
             days[_day(rec["dateTime"])]["hi_intensity_min"] = float(rec["value"])
 
-        users.append(_to_user(uid, days))
+        if days:  # a participant with no records at all has no days to load
+            users.append(_to_user(uid, days))
     return users
 
 

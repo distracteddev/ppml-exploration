@@ -4,18 +4,22 @@
     ppml-hr --noise 1             # add user-level differential privacy on top
     ppml-hr --compare             # also train a centralised, non-private model for reference
     ppml-hr --show-transcript     # print what the server operator actually saw
+    ppml-hr --dataset pmdata      # train and evaluate on real users (fetch first:
+                                  #   python -m ppml_hr.datasets fetch pmdata)
 """
 
 from __future__ import annotations
 
 import argparse
 import time
+from pathlib import Path
 
 import numpy as np
 
 from . import model
 from .client import Device
-from .data import generate_population
+from .data import UserData, generate_population
+from .datasets import load_pmdata
 from .features import to_bpm
 from .secagg import KeyAdvert, UnmaskResponse
 from .server import Coordinator, FedConfig
@@ -68,17 +72,46 @@ def print_transcript_sample(coord: Coordinator, n_vals: int = 4) -> None:
     print("  Only after unmasking does the operator obtain the noised *sum* of updates.")
 
 
+def _load_users(a: argparse.Namespace) -> list[UserData]:
+    if a.dataset == "synthetic":
+        print(f"Generating {a.users} synthetic users x {a.days} days; each device builds its own features...")
+        return generate_population(a.users, a.days, seed=a.seed)
+    root = a.data_dir or Path("data") / a.dataset
+    if not root.is_dir():
+        raise SystemExit(f"{root} not found; fetch it first: python -m ppml_hr.datasets fetch {a.dataset}")
+    # A user with no RHR at all can neither train nor be scored on next-day RHR.
+    users = [u for u in load_pmdata(root) if np.isfinite(u.signals["rhr"]).any()]
+    n_days = sum(int(np.isfinite(u.signals["rhr"]).sum()) for u in users)
+    print(f"Loaded {a.dataset}: {len(users)} users with RHR, {n_days} days in all; each device builds its own features...")
+    return users
+
+
+def _fill_population_defaults(a: argparse.Namespace, n_users: int) -> None:
+    """Defaults sized for the population. A real dataset has tens of users, not hundreds,
+    so every device joins every round, and without DP there is no privacy budget for a
+    participation cap to protect."""
+    small = a.dataset != "synthetic"
+    if a.sampling_rate is None:
+        a.sampling_rate = 1.0 if small else 0.1
+    if a.min_participants is None:
+        a.min_participants = max(n_users // 2, a.max_colluders + 2) if small else 20
+    if a.max_rounds_per_device is None:
+        a.max_rounds_per_device = a.rounds if small and a.noise == 0 else 12
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--users", type=int, default=500)
-    ap.add_argument("--days", type=int, default=240)
+    ap.add_argument("--dataset", choices=("synthetic", "pmdata"), default="synthetic")
+    ap.add_argument("--data-dir", type=Path, help="where the dataset was fetched (default: data/<dataset>)")
+    ap.add_argument("--users", type=int, default=500, help="synthetic only")
+    ap.add_argument("--days", type=int, default=240, help="synthetic only")
     ap.add_argument("--rounds", type=int, default=60)
-    ap.add_argument("--sampling-rate", type=float, default=0.1)
+    ap.add_argument("--sampling-rate", type=float, help="default 0.1 (synthetic), 1 (real datasets)")
     ap.add_argument("--clip", type=float, default=0.25)
     ap.add_argument("--noise", type=float, default=0.0, help="DP noise multiplier sigma; 0 (default) = no DP, e.g. 1 or 2 to enable")
-    ap.add_argument("--min-participants", type=int, default=20)
+    ap.add_argument("--min-participants", type=int, help="default 20 (synthetic), half the users (real datasets)")
     ap.add_argument("--max-colluders", type=int, default=3, help="devices assumed to collude with the operator")
-    ap.add_argument("--max-rounds-per-device", type=int, default=12, help="participation cap enforced by devices")
+    ap.add_argument("--max-rounds-per-device", type=int, help="participation cap enforced by devices; default 12, or no cap on a real dataset without DP")
     ap.add_argument("--local-epochs", type=int, default=2)
     ap.add_argument("--lr", type=float, default=0.05)
     ap.add_argument("--server-lr", type=float, default=1.0)
@@ -90,6 +123,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--compare", action="store_true", help="also train a centralised non-private model")
     ap.add_argument("--show-transcript", action="store_true")
     a = ap.parse_args(argv)
+
+    t0 = time.time()
+    users = _load_users(a)
+    _fill_population_defaults(a, len(users))
     cfg_kwargs = dict(
         sampling_rate=a.sampling_rate, clip=a.clip, noise_multiplier=a.noise, min_participants=a.min_participants,
         max_colluders=a.max_colluders, max_rounds_per_device=a.max_rounds_per_device,
@@ -101,9 +138,7 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as e:
         ap.error(str(e))
 
-    t0 = time.time()
-    print(f"Generating {a.users} synthetic users x {a.days} days; each device builds its own features...")
-    devices = [Device(u, seed=a.seed * 100_003 + u.user_id) for u in generate_population(a.users, a.days, seed=a.seed)]
+    devices = [Device(u, seed=a.seed * 100_003 + u.user_id) for u in users]
     coord = Coordinator(devices, cfg)
 
     ev = coord.evaluate()
