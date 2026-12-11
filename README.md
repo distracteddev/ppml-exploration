@@ -48,6 +48,7 @@ python3 -m venv .venv
 .venv/bin/pytest -m slow                 # default-size verification, ~45s
 .venv/bin/ppml-hr --compare --show-transcript   # default threat model, ~1 min
 .venv/bin/ppml-hr --compare --verify     # check against the data's ground truth
+.venv/bin/ppml-hr --tradeoff             # compare DP settings over 5 seeds, ~5 min on 12 cores
 ```
 
 Useful flags: `--noise 1` (add differential privacy),
@@ -121,6 +122,26 @@ simulation-only) gives answers that do not come from the model.
 
 The evaluation is itself federated: each device scores the model on its own
 held-out days and only the error *sums* go through secure aggregation.
+
+### Choosing a DP setting: `ppml-hr --tradeoff`
+
+One run is too noisy to choose between settings: at 500 users the MAE moves
+about 0.02 bpm from seed to seed, half the cost of σ = 1. `--tradeoff` trains
+each setting on the same 1000-user population for each of 5 seeds and reports
+mean [min-max]. Measured (288 s on 12 cores):
+
+| Setting | ε holders | ε operator | MAE | × floor | Alcohol (4.50) | Exercise (1.80) | Sleep debt, illness > 0 |
+|---|---|---|---|---|---|---|---|
+| No DP, 60 rounds | – | – | 1.293 [1.264–1.323] | 1.40 | 4.46 [4.21–4.60] | 1.55 [1.25–2.00] | 5/5, 5/5 |
+| σ = 1, 60 rounds, ≤ 12 | 6.61 | 22.13 | 1.315 [1.281–1.363] | 1.43 | 4.42 [4.25–4.55] | 1.51 [1.09–2.08] | 5/5, 5/5 |
+| σ = 2, 80 rounds, ≤ 8 | 2.31 | 7.09 | 1.329 [1.314–1.345] | 1.44 | 4.23 [4.08–4.45] | 1.33 [0.76–2.27] | 5/5, 5/5 |
+| σ = 3, 80 rounds, ≤ 8 | 1.36 | 4.43 | 1.377 [1.331–1.421] | 1.49 | 4.45 [4.32–4.63] | 1.63 [0.96–2.55] | 5/5, 5/5 |
+
+At this size DP up to σ = 2 costs under 0.04 bpm, inside the seed-to-seed
+spread, and every setting still learns the built-in effects; σ = 3 is the
+first setting whose cost stands clear of the spread. The exercise effect is
+too noisy to separate settings. `--sigmas` and `--seeds` change the grid;
+`--users` the population (run time grows faster than linearly with it).
 
 ## How a training round works
 
@@ -232,6 +253,7 @@ src/ppml_hr/
   server.py    Coordinator: rounds, dropouts, transcript, federated evaluation
   simulate.py  CLI
   verify.py    simulation-only checks against the generator's ground truth
+  tradeoff.py  sweep of DP settings over seeds, scored with verify.py
 tests/         crypto/secagg/DP properties; learning and transcript checks
 verification.md  what each test layer verifies and how to run it
 ```
