@@ -49,6 +49,32 @@ SIGNALS = (
 )
 
 
+@dataclass(frozen=True)
+class GroundTruth:
+    """What the generator knows about one user: traits, and hidden state per day.
+
+    Simulation-only. It exists so the model can be verified against what was
+    actually put into the data; no device feature or protocol message reads it.
+    Per-day arrays have shape (n_days,) and, unlike ``UserData.signals``, have
+    no missing days.
+    """
+
+    base_rhr: float
+    fitness_drift: float  # bpm change over the whole period
+    sens_alcohol: float  # bpm on the night after drinking
+    sens_load: float  # bpm per vigorous minute the day before
+    sens_sleep: float  # bpm per hour of mean 7-night sleep debt
+    sleep_need: float  # hours
+    ar_coef: float
+    ar_sd: float
+    ar: np.ndarray  # AR(1) RHR state for each night
+    innovation: np.ndarray  # the fresh noise in ar each night: unpredictable the day before
+    sleep_debt: np.ndarray  # mean 7-night shortfall vs. sleep_need, as it enters RHR
+    ill_rhr: np.ndarray  # illness severity as it enters RHR (x 4 bpm)
+    alcohol: np.ndarray  # evening alcohol, 0/1
+    hi_intensity_min: np.ndarray  # vigorous minutes that day
+
+
 @dataclass
 class UserData:
     """All recorded days for one user. Each array has shape (n_days,)."""
@@ -56,6 +82,7 @@ class UserData:
     user_id: int
     signals: dict[str, np.ndarray]
     start_weekday: int  # 0 = Monday, for day-of-week effects
+    truth: GroundTruth | None = None  # simulation-only; see GroundTruth
 
     @property
     def n_days(self) -> int:
@@ -88,6 +115,7 @@ def generate_population(
 
     # --- Per-day arrays ---------------------------------------------------
     out = {k: np.zeros((U, D)) for k in SIGNALS}
+    hidden = {k: np.zeros((U, D)) for k in ("ar", "innovation", "sleep_debt", "ill_rhr")}
     ar = rng.normal(0, 1, U) * ar_sd
     illness_left = np.zeros(U, dtype=int)  # days of illness remaining
     illness_sev = np.zeros(U)
@@ -124,7 +152,8 @@ def generate_population(
         sleep_hist = np.concatenate([sleep_hist[:, 1:], sleep[:, None]], axis=1)
         sleep_debt = np.clip(sleep_need[:, None] - sleep_hist, 0, None).mean(axis=1)
 
-        ar = ar_coef * ar + rng.normal(0, 1, U) * ar_sd
+        innovation = rng.normal(0, 1, U) * ar_sd
+        ar = ar_coef * ar + innovation
         rhr = (
             base_rhr
             + fitness_drift * (t / D)
@@ -158,9 +187,23 @@ def generate_population(
             ("active_kcal", kcal), ("hi_intensity_min", hi), ("alcohol", alcohol),
         ):
             out[name][:, t] = val
+        for name, val in (("ar", ar), ("innovation", innovation), ("sleep_debt", sleep_debt), ("ill_rhr", ill_rhr)):
+            hidden[name][:, t] = val
 
         prev_alcohol, prev_hi = alcohol, hi
         illness_left = np.maximum(illness_left - 1, 0)
+
+    truths = [
+        GroundTruth(
+            base_rhr=float(base_rhr[u]), fitness_drift=float(fitness_drift[u]),
+            sens_alcohol=float(sens_alcohol[u]), sens_load=float(sens_load[u]),
+            sens_sleep=float(sens_sleep[u]), sleep_need=float(sleep_need[u]),
+            ar_coef=float(ar_coef[u]), ar_sd=float(ar_sd[u]),
+            **{k: v[u].copy() for k, v in hidden.items()},
+            alcohol=out["alcohol"][u].copy(), hi_intensity_min=out["hi_intensity_min"][u].copy(),
+        )
+        for u in range(U)
+    ]
 
     # Missing days: the whole record is absent.
     missing = rng.random((U, D)) < missing_rate
@@ -168,6 +211,6 @@ def generate_population(
         out[name][missing] = np.nan
 
     return [
-        UserData(user_id=u, signals={k: out[k][u].copy() for k in SIGNALS}, start_weekday=int(start_weekday[u]))
+        UserData(user_id=u, signals={k: out[k][u].copy() for k in SIGNALS}, start_weekday=int(start_weekday[u]), truth=truths[u])
         for u in range(U)
     ]
