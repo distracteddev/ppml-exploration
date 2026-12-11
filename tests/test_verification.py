@@ -15,7 +15,7 @@ from ppml_hr.client import Device
 from ppml_hr.data import SIGNALS, generate_population
 from ppml_hr.features import build_examples
 from ppml_hr.server import Coordinator, FedConfig
-from ppml_hr.simulate import main
+from ppml_hr.simulate import centralised_baseline, main
 from ppml_hr.verify import effect_bpm, noise_floor_mae
 
 # sha256 of generate_population(4, n_days=60, seed=0) signals, recorded before
@@ -159,6 +159,25 @@ def test_private_model_recovers_vigorous_exercise_effect_size(default_private_ru
 def test_private_model_learns_direction_at_default_size(default_private_run, effect):
     coord, devices, _ = default_private_run
     assert effect_bpm(coord.params, devices, INTERVENTIONS[effect]) > 0
+
+
+# Provisional thresholds: measured ratios at default settings were 1.38-1.44x
+# (private) and 1.30-1.32x (centralised) over seeds 0-2, plus a margin. They
+# guard against regressions; they are not derived from theory.
+MAX_PRIVATE_FLOOR_RATIO = 1.50
+MAX_CENTRALISED_FLOOR_RATIO = 1.40
+
+
+@pytest.mark.slow
+def test_private_model_is_within_threshold_of_noise_floor(default_private_run):
+    coord, _, users = default_private_run
+    assert coord.evaluate().mae_model / noise_floor_mae(users) <= MAX_PRIVATE_FLOOR_RATIO
+
+
+@pytest.mark.slow
+def test_centralised_model_is_within_threshold_of_noise_floor(default_private_run):
+    _, devices, users = default_private_run
+    assert centralised_baseline(devices, seed=0) / noise_floor_mae(users) <= MAX_CENTRALISED_FLOOR_RATIO
 
 
 # ---- CLI report ------------------------------------------------------------------------

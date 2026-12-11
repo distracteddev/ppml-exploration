@@ -45,7 +45,7 @@ here.
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 .venv/bin/pytest                         # fast tests, ~13s
-.venv/bin/pytest -m slow                 # default-size verification, ~25s
+.venv/bin/pytest -m slow                 # default-size verification, ~45s
 .venv/bin/ppml-hr --compare --show-transcript   # default threat model, ~1 min
 .venv/bin/ppml-hr --compare --verify     # check against the data's ground truth
 ```

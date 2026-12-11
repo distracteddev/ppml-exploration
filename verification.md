@@ -15,7 +15,7 @@ python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 
 .venv/bin/pytest                        # fast suite, ~14s; skips slow tests
-.venv/bin/pytest -m slow                # default-size learning verification, ~25s
+.venv/bin/pytest -m slow                # default-size learning verification, ~45s
 .venv/bin/pytest tests/test_verification.py   # just the ground-truth checks (fast ones)
 .venv/bin/ppml-hr --compare --verify    # full run with the verification report, ~1 min
 ```
@@ -101,6 +101,15 @@ illness, so ratios to it slightly overstate the gap.
 Measured at default settings (seeds 0–2): private model 1.38–1.44× the floor, centralised
 non-private model 1.30–1.32×, naive predictors about 2×.
 
+| Check (slow) | Fails if |
+|---|---|
+| `test_private_model_is_within_threshold_of_noise_floor` | private model MAE > 1.50× the floor |
+| `test_centralised_model_is_within_threshold_of_noise_floor` | centralised model MAE > 1.40× the floor |
+
+These thresholds are provisional: the measured ratios plus a margin, set to catch regressions.
+They are not derived from theory, and should be revisited if the model, the data or the
+default settings change.
+
 ### Effect recovery: learned for the right reasons
 
 `effect_bpm` intervenes on the model: every held-out day is scored twice, identical except for
@@ -131,9 +140,7 @@ effect next to the built-in one. Add `--compare` to include the centralised mode
 
 ## Known gaps
 
-- **Pass/fail thresholds for the error ratios are not set yet.** The floor ratios are measured and
-  reported, but no test fails on them. The proposal is to fail above 1.50× for the private model and
-  above 1.40× for the centralised model, pending approval.
+- **The error-ratio thresholds are provisional.** They come from measurement, not theory (see above).
 - **The privacy accountant is checked only against itself and one closed form.** It has not been
   compared with published reference values (for example Opacus or TF-Privacy) at fixed (q, σ, steps, δ).
 - **The DP noise actually added is not measured.** Nothing checks that the unmasked sum carries noise
