@@ -8,9 +8,11 @@ import dataclasses
 import hashlib
 
 import numpy as np
+import pytest
 
 from ppml_hr.data import SIGNALS, generate_population
 from ppml_hr.features import build_examples
+from ppml_hr.verify import noise_floor_mae
 
 # sha256 of generate_population(4, n_days=60, seed=0) signals, recorded before
 # ground-truth recording was added: recording must not change the data.
@@ -58,3 +60,19 @@ def test_devices_never_depend_on_truth():
         without = build_examples(dataclasses.replace(u, truth=None))
         for f in ("X", "y", "baseline", "rhr_today", "rhr_next", "day"):
             np.testing.assert_array_equal(getattr(with_truth, f), getattr(without, f))
+
+
+# ---- Noise floor -----------------------------------------------------------------
+
+def test_noise_floor_matches_gaussian_closed_form():
+    # The oracle misses only tomorrow's AR innovation, drawn N(0, ar_sd^2) with
+    # ar_sd ~ U(0.7, 1.6) in the generator spec, and E|N(0, s^2)| = s * sqrt(2 / pi).
+    users = generate_population(300, n_days=150, seed=13)
+    expected = (0.7 + 1.6) / 2 * np.sqrt(2 / np.pi)
+    assert noise_floor_mae(users) == pytest.approx(expected, rel=0.05)
+
+
+def test_noise_floor_needs_truth():
+    user = generate_population(1, n_days=60, seed=14)[0]
+    with pytest.raises(ValueError):
+        noise_floor_mae([dataclasses.replace(user, truth=None)])
