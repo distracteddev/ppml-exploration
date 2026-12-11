@@ -222,8 +222,9 @@ tests/         crypto/secagg/DP properties; learning and transcript checks
 - **Malicious-server hardening:** signatures, consistency checks, verifiable sampling.
 - **Discrete distributed DP** (Kairouz et al., 2021) instead of continuous Gaussian.
 - **Alternatives to compare:** a trusted execution environment (the server
-  trains inside an attested enclave), or homomorphic encryption for inference
-  as well as training.
+  trains inside an attested enclave — now implemented as `ppml-hr-cc` in
+  `src/ppml_hr/confidential/`, see [docs/confidential-computing.md](docs/confidential-computing.md)),
+  or homomorphic encryption for inference as well as training.
 - **Attacks:** membership inference against the DP and non-DP models, to see
   what ε buys in practice.
 
