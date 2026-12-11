@@ -1,0 +1,130 @@
+"""Command-line simulation: a population of devices training a shared model privately.
+
+    ppml-hr                       # DP + secure aggregation, defaults
+    ppml-hr --noise 0             # secure aggregation only (no DP)
+    ppml-hr --compare             # also train a centralised, non-private model for reference
+    ppml-hr --show-transcript     # print what the server operator actually saw
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import time
+
+import numpy as np
+
+from . import model
+from .client import Device
+from .data import generate_population
+from .features import to_bpm
+from .secagg import KeyAdvert, UnmaskResponse
+from .server import Coordinator, FedConfig
+
+
+def centralised_baseline(devices: list[Device], epochs: int = 30, lr: float = 0.05, batch: int = 64, seed: int = 0) -> float:
+    """What you would get by pooling everyone's raw data on a server. Breaks privacy; for comparison only."""
+    trains, tests = zip(*(d._simulation_only_examples() for d in devices))
+    X = np.concatenate([t.X for t in trains])
+    y = np.concatenate([t.y for t in trains])
+    rng = np.random.default_rng(seed)
+    theta = model.init_params(seed)
+    for _ in range(epochs):
+        order = rng.permutation(len(y))
+        for i in range(0, len(y), batch):
+            idx = order[i : i + batch]
+            _, g = model.loss_and_grad(theta, X[idx], y[idx])
+            theta -= lr * g
+    errs = np.concatenate([to_bpm(model.predict(theta, t.X), t.baseline) - t.rhr_next for t in tests])
+    return float(np.mean(np.abs(errs)))
+
+
+def print_transcript_sample(coord: Coordinator, n_vals: int = 4) -> None:
+    print("\n=== What the operator saw (last aggregation, abridged) ===")
+    entries = coord.transcript.entries
+    # Find the start of the last training aggregation (vectors longer than the eval vector).
+    last = max(i for i, (stage, _, p) in enumerate(entries) if stage == "masked_input" and len(p) > 10)
+    start = max(i for i in range(last + 1) if entries[i][0] == "advertise" and (i == 0 or entries[i - 1][0] != "advertise"))
+    shown = set()
+    for stage, sender, payload in entries[start:]:
+        if stage in shown and stage != "masked_input":
+            continue
+        if stage == "masked_input" and sum(1 for s in shown if s.startswith("m")) >= 2:
+            continue
+        shown.add(stage if stage != "masked_input" else f"m{sender}")
+        if isinstance(payload, KeyAdvert):
+            desc = f"public keys c={payload.c_pk.hex()[:16]}... s={payload.s_pk.hex()[:16]}..."
+        elif stage == "share_keys":
+            desc = f"{len(payload)} encrypted share bundles (ciphertexts only, {next(iter(payload.values()))} bytes each)"
+        elif stage == "masked_input":
+            desc = "masked update (uint64): " + ", ".join(f"{v:#018x}" for v in payload[:n_vals]) + ", ..."
+        elif isinstance(payload, UnmaskResponse):
+            desc = f"{len(payload.b_shares)} self-mask shares, {len(payload.s_shares)} dropped-device key shares"
+        else:
+            desc = repr(payload)[:80]
+        print(f"  [{stage:13s}] from device {sender:4d}: {desc}")
+        if stage == "unmask":
+            break
+    print("  Only after unmasking does the operator obtain the noised *sum* of updates.")
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--users", type=int, default=500)
+    ap.add_argument("--days", type=int, default=240)
+    ap.add_argument("--rounds", type=int, default=60)
+    ap.add_argument("--sampling-rate", type=float, default=0.1)
+    ap.add_argument("--clip", type=float, default=0.25)
+    ap.add_argument("--noise", type=float, default=1.0, help="noise multiplier sigma; 0 disables DP")
+    ap.add_argument("--min-participants", type=int, default=20)
+    ap.add_argument("--local-epochs", type=int, default=2)
+    ap.add_argument("--lr", type=float, default=0.05)
+    ap.add_argument("--server-lr", type=float, default=1.0)
+    ap.add_argument("--momentum", type=float, default=0.5)
+    ap.add_argument("--dropout", type=float, default=0.05)
+    ap.add_argument("--delta", type=float, default=1e-5)
+    ap.add_argument("--eval-every", type=int, default=10)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--compare", action="store_true", help="also train a centralised non-private model")
+    ap.add_argument("--show-transcript", action="store_true")
+    a = ap.parse_args(argv)
+
+    t0 = time.time()
+    print(f"Generating {a.users} synthetic users x {a.days} days; each device builds its own features...")
+    devices = [Device(u, seed=a.seed * 100_003 + u.user_id) for u in generate_population(a.users, a.days, seed=a.seed)]
+    cfg = FedConfig(
+        sampling_rate=a.sampling_rate, clip=a.clip, noise_multiplier=a.noise, min_participants=a.min_participants,
+        local_epochs=a.local_epochs, lr=a.lr, server_lr=a.server_lr, server_momentum=a.momentum,
+        dropout=a.dropout, delta=a.delta, seed=a.seed,
+    )
+    coord = Coordinator(devices, cfg)
+
+    ev = coord.evaluate()
+    print(f"Held-out examples: {ev.n}. Reference predictors (MAE, bpm):")
+    print(f"  tomorrow = today            {ev.mae_persistence:.3f}")
+    print(f"  tomorrow = my 28-day mean   {ev.mae_baseline:.3f}")
+    print(f"  untrained model             {ev.mae_model:.3f}\n")
+    print(f"{'round':>5} {'sampled':>7} {'survived':>8} {'|update|':>8} {'epsilon':>8} {'MAE':>6}")
+    for r in range(1, a.rounds + 1):
+        log = coord.train_round(r)
+        mae = ""
+        if r % a.eval_every == 0 or r == a.rounds:
+            mae = f"{coord.evaluate().mae_model:6.3f}"
+        if log.status != "ok":
+            print(f"{r:5d} {log.sampled:7d} {'-':>8} {'-':>8} {log.epsilon:8.2f} {mae}  ({log.status})")
+        elif mae or r <= 3:
+            print(f"{r:5d} {log.sampled:7d} {log.survivors:8d} {log.update_norm:8.3f} {log.epsilon:8.2f} {mae}")
+
+    ev = coord.evaluate()
+    eps = "inf (no DP)" if math.isinf(coord.accountant.epsilon(cfg.delta)) or cfg.noise_multiplier == 0 else f"{coord.accountant.epsilon(cfg.delta):.2f}"
+    print(f"\nFinal federated model: MAE {ev.mae_model:.3f} bpm, RMSE {ev.rmse_model:.3f} bpm")
+    print(f"Privacy: user-level (epsilon={eps}, delta={cfg.delta}) over {coord.accountant.steps} rounds")
+    if a.compare:
+        print(f"Centralised, non-private reference: MAE {centralised_baseline(devices, seed=a.seed):.3f} bpm")
+    if a.show_transcript:
+        print_transcript_sample(coord)
+    print(f"\nDone in {time.time() - t0:.0f}s.")
+
+
+if __name__ == "__main__":
+    main()
