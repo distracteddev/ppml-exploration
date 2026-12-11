@@ -233,6 +233,7 @@ src/ppml_hr/
   simulate.py  CLI
   verify.py    simulation-only checks against the generator's ground truth
 tests/         crypto/secagg/DP properties; learning and transcript checks
+verification.md  what each test layer verifies and how to run it
 ```
 
 ## Directions to explore next
