@@ -3,28 +3,55 @@
 An exploration of privacy-preserving machine learning. A population of
 simulated wearables (think Apple Watch / Oura ring) trains a shared model to
 predict **tomorrow's resting heart rate** from today's signals. The people who
-run the service never see anyone's data, anyone's individual model update, or
-even a noise-free aggregate.
+run the service, and any third party, never see anyone's data or anyone's
+individual model update.
 
-Three techniques are combined, each covering a different leak:
+Two techniques are on by default, and a third is one flag away:
 
 | Layer | What it hides | From whom |
 |---|---|---|
 | **Federated learning** (`client.py`) | Raw data and features: they never leave the device | Everyone |
 | **Secure aggregation** (`secagg.py`) | Each device's model update: the server can decrypt only the *sum* of many | Server operators, admins, anyone with DB access |
-| **Differential privacy** (`dp.py`) | Whether any one user took part at all, and what their data was, as far as it can be inferred from the sums and the final model | Operators, and anyone who later gets the model |
+| **Differential privacy** (`dp.py`), optional: `--noise 1` | What any one user's data was, as far as it can be *inferred* from the sums and the final model | Operators (weaker ε) and anyone who later gets the model (stronger ε) |
+
+## Threat models: pick one
+
+| | **Default: data is never visible** | **Strict: resist inference** (`--noise 1` or more) |
+|---|---|---|
+| Goal | No operator, admin or third party can read anyone's health data | As default, *and* nobody can work out an individual's data by analysing the aggregate updates or the final model |
+| Layers | Federated learning + secure aggregation | + distributed differential privacy |
+| Operator sees | Public keys, ciphertexts, masked vectors that look random, the summed update, the model | The same, with noise in the sum |
+| Not covered | Inference attacks on the summed updates or the final model ("reverse engineering") | Membership in the service; see "Threat model and limitations" |
+| Accuracy (MAE) | 1.29 bpm | 1.33–1.49 bpm depending on σ |
+
+Under the default, raw data and features never leave the device, so the
+server has nothing at rest to protect. Each user's predictions are also made
+on their device. The server sees each person's model update only after it has
+been mixed with at least one other honest device's update (see secure
+aggregation below). That leaves no direct route from operator access to an
+individual's data. Server traffic is assumed to run over TLS, as usual, which
+keeps outside third parties out.
+
+An alternative that fits the default goal is **confidential computing**:
+devices encrypt their data to an attested hardware enclave (AWS Nitro
+Enclaves, Azure confidential VMs, GCP Confidential Space) and the model is
+trained centrally inside it. That reaches centralised accuracy (1.22 bpm) but
+means trusting the hardware vendor and the cloud provider. It is not built
+here.
 
 ## Quick start
 
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest                         # 15 tests, ~6s
-.venv/bin/ppml-hr --compare --show-transcript   # ~1 min
+.venv/bin/pytest                         # 24 tests, ~6s
+.venv/bin/ppml-hr --compare --show-transcript   # default threat model, ~1 min
 ```
 
-Useful flags: `--noise 0` (turn DP off), `--noise 2 --rounds 120` (stronger
-privacy), `--dropout 0.2` (flakier devices), `--users`, `--sampling-rate`, `--clip`.
+Useful flags: `--noise 1` (add differential privacy),
+`--noise 2 --rounds 80 --max-rounds-per-device 8` (stronger DP),
+`--max-colluders`, `--dropout 0.2` (flakier devices), `--users`,
+`--sampling-rate`, `--clip`.
 
 ## The prediction task
 
@@ -53,15 +80,25 @@ Mean absolute error on each user's most recent 20% of days, in bpm:
 |---|---|
 | "Tomorrow = today" | 2.01 |
 | "Tomorrow = my 28-day average" | 1.91 |
-| **Federated + secure aggregation + DP (ε = 6.6, δ = 1e-5, 60 rounds)** | **1.32** |
-| Federated + DP, stronger privacy (σ = 2, 120 rounds, ε = 2.8) | 1.32 |
-| Federated + secure aggregation, no DP | 1.29 |
+| **Federated + secure aggregation (default, 60 rounds)** | **1.29** |
+| + DP, σ = 1, 60 rounds, ≤ 12 rounds per device | 1.33 |
+| + DP, σ = 2, 80 rounds, ≤ 8 rounds per device | 1.39 |
+| + DP, σ = 3, 80 rounds, ≤ 8 rounds per device | 1.49 |
 | Centralised, non-private (pools everyone's raw data; reference only) | 1.22 |
 
-Most of the remaining gap comes from federation (few rounds, each user's small
-local dataset), not from DP. With 500 users DP is costly; real deployments with
-10^5+ users get much smaller ε for the same accuracy, because the noise is
-shared across more people.
+The privacy those DP settings buy (δ = 1e-5, at most 3 colluding devices):
+
+| Setting | ε vs. model holders | ε vs. operator |
+|---|---|---|
+| σ = 1, 60 rounds, ≤ 12 rounds/device | 6.6 | 22.1 |
+| σ = 2, 80 rounds, ≤ 8 rounds/device | 2.3 | 7.1 |
+| σ = 3, 80 rounds, ≤ 8 rounds/device | 1.4 | 4.4 |
+
+The operator's ε is larger because the operator sees which devices took part
+in each round, so sampling does not hide anyone from it (see "Two epsilons"
+below). With 500 users, strong DP costs accuracy. Real deployments with 10^5+
+users get much smaller ε for the same accuracy, because the noise is shared
+across more people.
 
 The evaluation is itself federated: each device scores the model on its own
 held-out days and only the error *sums* go through secure aggregation.
@@ -73,7 +110,8 @@ Server                                Device (each of ~50 sampled at random)
 ------                                --------------------------------------
 broadcast model + public settings ->  train a few epochs on local data
                                       delta = clip(new - old, C)
-                                      delta += N(0, (σC)² / m_min)    # its share of DP noise
+                                      delta += N(0, (σC)² / (m_min-c-1))  # its DP noise share,
+                                                                           # from OS entropy
                                       encode as fixed-point ints mod 2^64
 <- public keys                        0. advertise two X25519 public keys
 <- ciphertexts (routes them)          1. Shamir-share own mask key + self-mask seed,
@@ -98,11 +136,38 @@ the operator's full view. `--show-transcript` prints a sample, and
 
 ## Threat model and limitations
 
+This section is written for the strict setting. Under the default, the DP
+items do not apply. The secure-aggregation items (an honest-but-curious server,
+at most `c` colluding devices, no PKI or Sybil resistance) do.
+
 **Protected against:** an honest-but-curious server, meaning operators who run
 the protocol correctly but read everything they receive, store it, and try to
-learn from it, colluding with fewer than `t` devices (`t` is at least a
-majority of each round's participants). Also: anyone who later gets the
-trained model, up to the (ε, δ) guarantee.
+learn from it, colluding with up to `c` devices (`--max-colluders`, default 3).
+Colluding devices can tell the operator their own inputs and noise. So:
+
+- the secure-aggregation threshold `t` is at least `c + 2`, a majority of the
+  round's devices, and `m_min`, so every sum the operator unmasks mixes in at
+  least two honest inputs;
+- each device's noise share is sized so that the honest devices *other than*
+  the protected user, at least `m_min - c - 1` of them, supply the full σC by
+  themselves.
+
+Also protected against: anyone who later gets the trained model, up to the
+(ε, δ) guarantee.
+
+**What DP protects: zero-out adjacency.** Neighbouring datasets differ in one
+user's *data* (their update replaced by zero), not in whether the user exists.
+This is the standard notion for distributed DP with secure aggregation. It
+hides what your heart rate, sleep or drinking looked like, but not the fact
+that you use the service. The operator knows that anyway, from the protocol's
+own messages.
+
+**Two epsilons.** Anyone holding only the published model cannot see who
+was sampled in each round, so the Poisson-subsampled accountant applies. The
+operator does see who took part, so against it there is no amplification by
+sampling: each round a user joins costs a full Gaussian mechanism. Devices
+enforce a participation cap (`--max-rounds-per-device`) that bounds this cost.
+Both numbers are printed at the end of every run.
 
 **Not protected against, or simplified here:**
 
@@ -114,16 +179,17 @@ trained model, up to the (ε, δ) guarantee.
   attestation and signed keys.
 - **Sybil attacks.** A server that invents fake devices could exceed the
   collusion threshold. That calls for real-device attestation.
-- **Server-side sampling.** The server chooses participants and knows who took
-  part. DP amplification by sampling assumes the choice is random. Having
-  devices self-select, or proving that the sampling was random, removes this
-  trust.
+- **Sampling and participation are trusted to the server.** The ε for model
+  holders assumes participants really are Poisson-sampled. A malicious server
+  could also send a task with a weaker noise level or a higher participation
+  cap. In a real system both would be fixed device-side policy.
 - **Continuous Gaussian noise added before fixed-point rounding.** This is
   standard in research code, but a rigorous distributed-DP deployment would use
   the discrete Gaussian or Skellam mechanism on integers.
 - **DP noise depends on honest devices.** If fewer than `m_min` devices survive,
-  the round is abandoned. But a device that skips adding its noise share
-  weakens the guarantee for everyone.
+  the round is abandoned. Up to `c` colluders are accounted for, but more
+  colluders than `c`, or honest-looking devices that skip their noise, weaken
+  the guarantee for everyone.
 - **Evaluation sums carry no DP noise.** They are aggregated securely, but the
   released MAE is a small, un-noised statistic.
 - **Metadata.** Timing, participation and device counts are visible to the server.

@@ -11,16 +11,34 @@ never holds a noise-free aggregate ("distributed DP"):
 * Each round, every user is included independently with probability ``q``.
 * Each participating device clips its model update to L2 norm ``C``. That
   bounds how much any one user can move the sum.
-* Each device adds Gaussian noise with std ``sigma * C / sqrt(m_min)``.
-  As long as at least ``m_min`` devices' inputs make it into the sum, the
-  sum carries noise with std at least ``sigma * C``, the amount the analysis
-  below assumes.
+* Each device adds Gaussian noise with std ``sigma * C / sqrt(m_min - c - 1)``,
+  drawn from OS entropy (never from a reproducible seed).
+  A round only completes if at least ``m_min`` devices' inputs are in the
+  sum. Up to ``c`` of them may be colluding with the server and disclose their
+  noise, and the user being protected does not count towards its own
+  protection, so at least ``m_min - c - 1`` honest *other* devices remain. Their
+  noise alone has std at least ``sigma * C``, the amount the analysis assumes.
 * The server divides by the *expected* number of participants ``q * N``
   (a fixed number, so a single user's presence does not change the scaling).
 
-The privacy cost of T such rounds is tracked with Rényi DP for the
-Poisson-subsampled Gaussian mechanism (Mironov, Talwar, Zhang 2019), at
-integer orders, then converted to an (epsilon, delta) guarantee.
+**Neighbouring datasets: zero-out adjacency.** Two populations are neighbours if
+they differ in one user's *data*, with that user's update replaced by zero, and
+not in whether the user exists. The user still takes part and still adds noise.
+This is the notion used for distributed DP with secure aggregation (Kairouz et
+al. 2021). The guarantee therefore hides what a user's data was, not whether
+they use the service. The operator knows who participates anyway, from the
+protocol's own messages.
+
+Two observers, two numbers:
+
+* **Model release** (anyone who sees only the published model): participation
+  is hidden from them, so the Poisson-subsampled Gaussian accountant applies
+  (Mironov, Talwar, Zhang 2019), at integer Rényi orders, converted to
+  (epsilon, delta).
+* **Operator** (sees which devices took part in each round): no amplification
+  by sampling. Each round a user joins costs one un-subsampled Gaussian
+  mechanism, and devices refuse to join more than ``max_rounds_per_device``
+  rounds, which bounds the composition.
 """
 
 from __future__ import annotations
@@ -35,9 +53,17 @@ def clip_l2(v: np.ndarray, max_norm: float) -> np.ndarray:
     return v * min(1.0, max_norm / norm) if norm > 0 else v
 
 
-def noise_share_std(noise_multiplier: float, clip: float, min_participants: int) -> float:
-    """Per-device noise std so that the sum over >= min_participants devices has std >= sigma*C."""
-    return noise_multiplier * clip / math.sqrt(min_participants)
+def guaranteed_honest_others(min_participants: int, max_colluders: int) -> int:
+    """Honest devices other than the protected user that every completed round contains."""
+    return min_participants - max_colluders - 1
+
+
+def noise_share_std(noise_multiplier: float, clip: float, min_participants: int, max_colluders: int) -> float:
+    """Per-device noise std so that the honest devices other than the user give std >= sigma*C."""
+    honest = guaranteed_honest_others(min_participants, max_colluders)
+    if honest < 1:
+        raise ValueError("min_participants must exceed max_colluders + 1")
+    return noise_multiplier * clip / math.sqrt(honest)
 
 
 DEFAULT_ORDERS = tuple(range(2, 257))
@@ -49,6 +75,10 @@ def _log_comb(n: int, k: int) -> float:
 
 def rdp_subsampled_gaussian(q: float, sigma: float, alpha: int) -> float:
     """RDP of one step of the Poisson-subsampled Gaussian mechanism at integer order alpha."""
+    if alpha < 2 or int(alpha) != alpha:
+        raise ValueError("alpha must be an integer >= 2")
+    if not 0 <= q <= 1 or not sigma >= 0:
+        raise ValueError("need 0 <= q <= 1 and sigma >= 0")
     if q == 0:
         return 0.0
     if sigma == 0:
@@ -65,6 +95,8 @@ def rdp_subsampled_gaussian(q: float, sigma: float, alpha: int) -> float:
 
 
 class RDPAccountant:
+    """Tracks the privacy cost of repeated (optionally Poisson-subsampled) Gaussian mechanisms."""
+
     def __init__(self, sampling_rate: float, noise_multiplier: float, orders=DEFAULT_ORDERS):
         self.q = sampling_rate
         self.sigma = noise_multiplier
@@ -77,7 +109,7 @@ class RDPAccountant:
 
     def epsilon(self, delta: float) -> float:
         """Smallest epsilon over orders, using the conversion of Canonne, Kamath & Steinke (2020)."""
-        if self.steps == 0:
+        if self.steps == 0 or self.q == 0:
             return 0.0
         if self.sigma == 0:
             return math.inf
@@ -87,3 +119,10 @@ class RDPAccountant:
             eps = rdp + math.log1p(-1 / a) - (math.log(delta) + math.log(a)) / (a - 1)
             best = min(best, eps)
         return max(best, 0.0)
+
+
+def operator_epsilon(noise_multiplier: float, max_rounds_per_device: int, delta: float) -> float:
+    """Epsilon against the operator, who sees participation: no subsampling amplification."""
+    acc = RDPAccountant(1.0, noise_multiplier)
+    acc.step(max_rounds_per_device)
+    return acc.epsilon(delta)

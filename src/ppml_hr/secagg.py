@@ -109,9 +109,18 @@ class SecAggClient:
         self._roster: dict[int, KeyAdvert] = {}
         self._held: dict[int, tuple[int, int]] = {}  # peer -> (s_share, b_share) I hold for them
         self._u2: frozenset[int] = frozenset()
-        self._unmasked = False
+        self._phase = "advertise"  # advertise -> share -> mask -> unmask -> done
+
+    def _advance(self, expected: str, nxt: str) -> None:
+        # Each step runs at most once: re-running masked_input with a different
+        # participant set would reuse the same masks and leak their differences.
+        if self._phase != expected:
+            raise ProtocolError(f"out-of-order or repeated protocol step (at {self._phase!r}, asked for {expected!r})")
+        self._phase = nxt
 
     def advertise(self) -> KeyAdvert:
+        if self._phase == "advertise":
+            self._phase = "share"
         return KeyAdvert(self.id, crypto.public_bytes(self._c_sk), crypto.public_bytes(self._s_sk))
 
     def share_keys(self, roster: dict[int, KeyAdvert]) -> dict[int, bytes]:
@@ -119,6 +128,9 @@ class SecAggClient:
             raise ProtocolError("roster too small or missing me")
         if roster[self.id] != self.advertise():
             raise ProtocolError("server altered my key advertisement")
+        if any(k != a.client_id for k, a in roster.items()):
+            raise ProtocolError("roster ids do not match advertisements")
+        self._advance("share", "mask")
         self._roster = dict(roster)
         xs = [_share_point(v) for v in roster]
         s_shares = crypto.shamir_split(crypto.private_bytes(self._s_sk), xs, self._t)
@@ -137,6 +149,7 @@ class SecAggClient:
         u2s = frozenset(u2)
         if self.id not in u2s or not u2s <= self._roster.keys() or len(u2s) < self._t:
             raise ProtocolError("invalid participant set for masking")
+        self._advance("mask", "unmask")
         for u, blob in inbox.items():
             if u not in u2s or u == self.id:
                 continue
@@ -160,11 +173,9 @@ class SecAggClient:
 
     def unmask(self, u3: list[int]) -> UnmaskResponse:
         u3s = frozenset(u3)
-        if self._unmasked:
-            raise ProtocolError("already answered an unmask request")  # never answer twice
         if self.id not in u3s or not u3s <= self._u2 or len(u3s) < self._t:
             raise ProtocolError("invalid survivor set")
-        self._unmasked = True
+        self._advance("unmask", "done")  # never answer twice
         dropped = self._u2 - u3s
         return UnmaskResponse(
             client_id=self.id,
@@ -201,6 +212,9 @@ class SecAggServer:
     def receive_adverts(self, adverts: list[KeyAdvert]) -> dict[int, KeyAdvert]:
         for a in adverts:
             self.log.record("advertise", a.client_id, a)
+        ids = [a.client_id for a in adverts]
+        if len(set(ids)) != len(ids):
+            raise ProtocolError("duplicate device ids in key advertisements")
         self.roster = {a.client_id: a for a in adverts}
         if len(self.roster) < self.t:
             raise ProtocolError(f"only {len(self.roster)} devices advertised keys; need {self.t}")
@@ -208,7 +222,7 @@ class SecAggServer:
 
     def route_shares(self, outboxes: dict[int, dict[int, bytes]]) -> tuple[list[int], dict[int, dict[int, bytes]]]:
         for u, box in outboxes.items():
-            self.log.record("share_keys", u, {v: len(ct) for v, ct in box.items()})
+            self.log.record("share_keys", u, dict(box))  # recipient -> ciphertext, kept whole
         self.u2 = sorted(u for u in outboxes if u in self.roster)
         if len(self.u2) < self.t:
             raise ProtocolError(f"only {len(self.u2)} devices shared keys; need {self.t}")
@@ -231,7 +245,11 @@ class SecAggServer:
     def finalize(self, responses: list[UnmaskResponse]) -> np.ndarray:
         for r in responses:
             self.log.record("unmask", r.client_id, r)
-        responses = [r for r in responses if r.client_id in self.u3]
+        unique: dict[int, UnmaskResponse] = {}
+        for r in responses:
+            if r.client_id in self.u3:
+                unique.setdefault(r.client_id, r)
+        responses = list(unique.values())
         if len(responses) < self.t:
             raise ProtocolError(f"only {len(responses)} unmask responses; need {self.t}")
         responses = responses[: self.t]  # any t responses suffice to reconstruct

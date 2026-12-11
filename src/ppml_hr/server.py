@@ -19,7 +19,7 @@ import numpy as np
 
 from . import model
 from .client import EVAL_FIELDS, Device, TrainTask
-from .dp import RDPAccountant, noise_share_std
+from .dp import RDPAccountant, guaranteed_honest_others, noise_share_std, operator_epsilon
 from .secagg import ProtocolError, SecAggServer, Transcript, decode
 
 
@@ -27,8 +27,10 @@ from .secagg import ProtocolError, SecAggServer, Transcript, decode
 class FedConfig:
     sampling_rate: float = 0.1  # q: chance each device is asked to take part in a round
     clip: float = 0.25  # C: max L2 norm of a device's update
-    noise_multiplier: float = 1.0  # sigma: total noise std is sigma*C on the sum (0 disables DP)
+    noise_multiplier: float = 0.0  # sigma: total noise std is sigma*C on the sum; 0 (default) = no DP
     min_participants: int = 20  # rounds with fewer surviving devices are abandoned
+    max_colluders: int = 3  # c: devices assumed willing to collude with the operator
+    max_rounds_per_device: int = 12  # devices refuse to train in more rounds than this
     local_epochs: int = 2
     batch_size: int = 16
     lr: float = 0.05
@@ -39,6 +41,26 @@ class FedConfig:
     eval_cohort: int = 50  # evaluation runs secure aggregation in cohorts of this size
     seed: int = 0
 
+    def __post_init__(self) -> None:
+        checks = {
+            "sampling_rate must be in (0, 1]": 0 < self.sampling_rate <= 1,
+            "clip must be positive": self.clip > 0 and math.isfinite(self.clip),
+            "noise_multiplier must be finite and >= 0 (0 disables DP)": 0 <= self.noise_multiplier < math.inf,
+            "max_colluders must be >= 0": self.max_colluders >= 0,
+            "min_participants must leave at least one honest device besides the protected user": guaranteed_honest_others(self.min_participants, self.max_colluders) >= 1,
+            "max_rounds_per_device must be >= 1": self.max_rounds_per_device >= 1,
+            "dropout must be in [0, 1)": 0 <= self.dropout < 1,
+            "delta must be in (0, 1)": 0 < self.delta < 1,
+            "eval_cohort must exceed max_colluders + 1": self.eval_cohort >= self.max_colluders + 2,
+        }
+        bad = [msg for msg, ok in checks.items() if not ok]
+        if bad:
+            raise ValueError("; ".join(bad))
+
+    @property
+    def dp_enabled(self) -> bool:
+        return self.noise_multiplier > 0
+
 
 @dataclass
 class RoundLog:
@@ -46,7 +68,7 @@ class RoundLog:
     sampled: int
     survivors: int
     status: str
-    epsilon: float
+    epsilon: float  # against observers of the released model (sampling hidden)
     update_norm: float = float("nan")
 
 
@@ -72,6 +94,22 @@ class Coordinator:
         self.transcript = Transcript()
         self.accountant = RDPAccountant(cfg.sampling_rate, cfg.noise_multiplier)
         self.history: list[RoundLog] = []
+
+    def release_epsilon(self) -> float:
+        """Epsilon against anyone who sees only the published model."""
+        return self.accountant.epsilon(self.cfg.delta) if self.cfg.dp_enabled else math.inf
+
+    def operator_epsilon(self) -> float:
+        """Epsilon against the operator, who knows which rounds each device joined."""
+        if not self.cfg.dp_enabled:
+            return math.inf
+        return operator_epsilon(self.cfg.noise_multiplier, self.cfg.max_rounds_per_device, self.cfg.delta)
+
+    def _threshold(self, n_devices: int, min_inputs: int) -> int:
+        # At least min_inputs survivors (so the DP noise is all there), a majority of
+        # the devices, and more than max_colluders + 1, so that every sum the operator
+        # sees mixes in at least two honest inputs.
+        return max(min_inputs, n_devices // 2 + 1, self.cfg.max_colluders + 2)
 
     # ---- Secure aggregation driver ----------------------------------------
 
@@ -103,31 +141,29 @@ class Coordinator:
     def train_round(self, r: int) -> RoundLog:
         cfg = self.cfg
         sampled = [d for d in self._devices if self._rng.random() < cfg.sampling_rate]
-        dp_on = cfg.noise_multiplier > 0
-        # Threshold: at least min_participants (so the DP noise is all there),
-        # and a majority of the sampled devices.
-        threshold = max(cfg.min_participants, len(sampled) // 2 + 1)
+        dp_on = cfg.dp_enabled
+        threshold = self._threshold(len(sampled), cfg.min_participants)
         task = TrainTask(
             params=self.params.copy(),
             local_epochs=cfg.local_epochs,
             batch_size=cfg.batch_size,
             lr=cfg.lr,
             clip=cfg.clip,
-            noise_std=noise_share_std(cfg.noise_multiplier, cfg.clip, cfg.min_participants) if dp_on else 0.0,
+            noise_std=noise_share_std(cfg.noise_multiplier, cfg.clip, cfg.min_participants, cfg.max_colluders) if dp_on else 0.0,
             threshold=threshold,
+            max_rounds_per_device=cfg.max_rounds_per_device,
         )
         # Every round in which devices computed updates counts against the
         # privacy budget, even if it is later abandoned (conservative).
         self.accountant.step()
-        eps = self.accountant.epsilon(cfg.delta) if dp_on else math.inf
+        eps = self.release_epsilon()
 
         if len(sampled) < threshold:
             log = RoundLog(r, len(sampled), 0, "skipped: too few sampled", eps)
             self.history.append(log)
             return log
 
-        for d in sampled:
-            d.join_training(task)
+        sampled = [d for d in sampled if d.join_training(task)]  # devices at their cap decline
         try:
             total, survivors = self._secure_sum(sampled, len(self.params), threshold, simulate_dropout=True)
         except ProtocolError as e:
@@ -149,17 +185,20 @@ class Coordinator:
     def evaluate(self) -> EvalResult:
         """Every device scores the current model on its own held-out days; only sums are revealed."""
         order = list(self._devices)
-        k = max(1, math.ceil(len(order) / self.cfg.eval_cohort))
+        # Round the cohort count down so every cohort has at least eval_cohort devices.
+        k = max(1, len(order) // self.cfg.eval_cohort)
         totals = np.zeros(len(EVAL_FIELDS))
         for cohort in np.array_split(np.array(order, dtype=object), k):
             cohort = list(cohort)
-            threshold = len(cohort) // 2 + 1
+            threshold = self._threshold(len(cohort), 1)
             for d in cohort:
                 d.join_evaluation(self.params, threshold)
             s, _ = self._secure_sum(cohort, len(EVAL_FIELDS), threshold, simulate_dropout=False)
             totals += s
         f = dict(zip(EVAL_FIELDS, totals))
         n = f["n"]
+        if n < 1:
+            raise ValueError("no held-out examples on any device")
         return EvalResult(
             n=int(round(n)),
             mae_model=f["sae_model"] / n,

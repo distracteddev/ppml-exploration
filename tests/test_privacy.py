@@ -123,3 +123,59 @@ def test_epsilon_grows_with_rounds_and_shrinks_with_noise():
     assert eps(1.0, 10) < eps(1.0, 100)
     assert eps(2.0, 100) < eps(1.0, 100)
     assert eps(1.0, 100) < math.inf
+
+
+# ---- Regression tests from the Codex / agy reviews ---------------------------
+
+def test_device_rejects_repeated_or_out_of_order_steps():
+    clients = {i: SecAggClient(i, encode(np.ones(3)), 3) for i in range(4)}
+    server = SecAggServer(3, 3)
+    roster = server.receive_adverts([c.advertise() for c in clients.values()])
+    u2, inboxes = server.route_shares({i: c.share_keys(roster) for i, c in clients.items()})
+    clients[0].masked_input(u2, inboxes[0])
+    with pytest.raises(ProtocolError):  # a second masking with another set would leak mask differences
+        clients[0].masked_input(u2[:3], inboxes[0])
+    with pytest.raises(ProtocolError):
+        clients[1].share_keys(roster)
+
+
+def test_server_rejects_duplicate_ids_and_dedups_unmask_responses():
+    a = SecAggClient(1, encode(np.ones(2)), 2)
+    with pytest.raises(ProtocolError):
+        SecAggServer(2, 2).receive_adverts([a.advertise(), a.advertise()])
+
+    vecs = {i: np.full(3, float(i)) for i in range(5)}
+    clients = {i: SecAggClient(i, encode(v), 3) for i, v in vecs.items()}
+    server = SecAggServer(3, 3)
+    roster = server.receive_adverts([c.advertise() for c in clients.values()])
+    u2, inboxes = server.route_shares({i: c.share_keys(roster) for i, c in clients.items()})
+    u3 = server.receive_masked({i: clients[i].masked_input(u2, inboxes[i]) for i in u2})
+    resps = [clients[i].unmask(u3) for i in u3]
+    total = server.finalize([resps[0], resps[0], resps[0]] + resps[1:])
+    np.testing.assert_allclose(decode(total), sum(vecs.values()), atol=1e-6)
+
+
+def test_accountant_edge_cases():
+    acc = RDPAccountant(0.0, 1.0)
+    acc.step(100)
+    assert acc.epsilon(1e-5) == 0.0
+    with pytest.raises(ValueError):
+        RDPAccountant(0.1, -1.0)
+    with pytest.raises(ValueError):
+        rdp_subsampled_gaussian(0.1, 1.0, 1)
+
+
+def test_operator_epsilon_has_no_sampling_amplification():
+    from ppml_hr.dp import operator_epsilon
+    release = RDPAccountant(0.1, 1.0)
+    release.step(60)
+    # The operator sees who took part, so a user's ~6 (capped at 12) rounds cost full price.
+    assert operator_epsilon(1.0, 12, 1e-5) > release.epsilon(1e-5)
+
+
+def test_noise_share_accounts_for_colluders_and_the_user_itself():
+    from ppml_hr.dp import noise_share_std
+    # 20 survivors, 3 colluders, minus the protected user: 16 honest others carry sigma*C.
+    assert noise_share_std(1.0, 0.25, 20, 3) == pytest.approx(0.25 / math.sqrt(16))
+    with pytest.raises(ValueError):
+        noise_share_std(1.0, 0.25, 4, 3)

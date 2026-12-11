@@ -1,7 +1,7 @@
 """Command-line simulation: a population of devices training a shared model privately.
 
-    ppml-hr                       # DP + secure aggregation, defaults
-    ppml-hr --noise 0             # secure aggregation only (no DP)
+    ppml-hr                       # federated learning + secure aggregation (default)
+    ppml-hr --noise 1             # add user-level differential privacy on top
     ppml-hr --compare             # also train a centralised, non-private model for reference
     ppml-hr --show-transcript     # print what the server operator actually saw
 """
@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import argparse
-import math
 import time
 
 import numpy as np
@@ -55,7 +54,8 @@ def print_transcript_sample(coord: Coordinator, n_vals: int = 4) -> None:
         if isinstance(payload, KeyAdvert):
             desc = f"public keys c={payload.c_pk.hex()[:16]}... s={payload.s_pk.hex()[:16]}..."
         elif stage == "share_keys":
-            desc = f"{len(payload)} encrypted share bundles (ciphertexts only, {next(iter(payload.values()))} bytes each)"
+            sizes = sorted({len(ct) for ct in payload.values()})
+            desc = f"{len(payload)} encrypted share bundles for other devices (AES-GCM ciphertexts, {sizes} bytes)"
         elif stage == "masked_input":
             desc = "masked update (uint64): " + ", ".join(f"{v:#018x}" for v in payload[:n_vals]) + ", ..."
         elif isinstance(payload, UnmaskResponse):
@@ -75,8 +75,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--rounds", type=int, default=60)
     ap.add_argument("--sampling-rate", type=float, default=0.1)
     ap.add_argument("--clip", type=float, default=0.25)
-    ap.add_argument("--noise", type=float, default=1.0, help="noise multiplier sigma; 0 disables DP")
+    ap.add_argument("--noise", type=float, default=0.0, help="DP noise multiplier sigma; 0 (default) = no DP, e.g. 1 or 2 to enable")
     ap.add_argument("--min-participants", type=int, default=20)
+    ap.add_argument("--max-colluders", type=int, default=3, help="devices assumed to collude with the operator")
+    ap.add_argument("--max-rounds-per-device", type=int, default=12, help="participation cap enforced by devices")
     ap.add_argument("--local-epochs", type=int, default=2)
     ap.add_argument("--lr", type=float, default=0.05)
     ap.add_argument("--server-lr", type=float, default=1.0)
@@ -88,15 +90,20 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--compare", action="store_true", help="also train a centralised non-private model")
     ap.add_argument("--show-transcript", action="store_true")
     a = ap.parse_args(argv)
+    cfg_kwargs = dict(
+        sampling_rate=a.sampling_rate, clip=a.clip, noise_multiplier=a.noise, min_participants=a.min_participants,
+        max_colluders=a.max_colluders, max_rounds_per_device=a.max_rounds_per_device,
+        local_epochs=a.local_epochs, lr=a.lr, server_lr=a.server_lr, server_momentum=a.momentum,
+        dropout=a.dropout, delta=a.delta, seed=a.seed,
+    )
+    try:
+        cfg = FedConfig(**cfg_kwargs)
+    except ValueError as e:
+        ap.error(str(e))
 
     t0 = time.time()
     print(f"Generating {a.users} synthetic users x {a.days} days; each device builds its own features...")
     devices = [Device(u, seed=a.seed * 100_003 + u.user_id) for u in generate_population(a.users, a.days, seed=a.seed)]
-    cfg = FedConfig(
-        sampling_rate=a.sampling_rate, clip=a.clip, noise_multiplier=a.noise, min_participants=a.min_participants,
-        local_epochs=a.local_epochs, lr=a.lr, server_lr=a.server_lr, server_momentum=a.momentum,
-        dropout=a.dropout, delta=a.delta, seed=a.seed,
-    )
     coord = Coordinator(devices, cfg)
 
     ev = coord.evaluate()
@@ -105,20 +112,29 @@ def main(argv: list[str] | None = None) -> None:
     print(f"  tomorrow = my 28-day mean   {ev.mae_baseline:.3f}")
     print(f"  untrained model             {ev.mae_model:.3f}\n")
     print(f"{'round':>5} {'sampled':>7} {'survived':>8} {'|update|':>8} {'epsilon':>8} {'MAE':>6}")
+
+    def eps_col(e: float) -> str:
+        return f"{e:8.2f}" if cfg.dp_enabled else f"{'-':>8}"
+
     for r in range(1, a.rounds + 1):
         log = coord.train_round(r)
         mae = ""
         if r % a.eval_every == 0 or r == a.rounds:
             mae = f"{coord.evaluate().mae_model:6.3f}"
         if log.status != "ok":
-            print(f"{r:5d} {log.sampled:7d} {'-':>8} {'-':>8} {log.epsilon:8.2f} {mae}  ({log.status})")
+            print(f"{r:5d} {log.sampled:7d} {'-':>8} {'-':>8} {eps_col(log.epsilon)} {mae}  ({log.status})")
         elif mae or r <= 3:
-            print(f"{r:5d} {log.sampled:7d} {log.survivors:8d} {log.update_norm:8.3f} {log.epsilon:8.2f} {mae}")
+            print(f"{r:5d} {log.sampled:7d} {log.survivors:8d} {log.update_norm:8.3f} {eps_col(log.epsilon)} {mae}")
 
     ev = coord.evaluate()
-    eps = "inf (no DP)" if math.isinf(coord.accountant.epsilon(cfg.delta)) or cfg.noise_multiplier == 0 else f"{coord.accountant.epsilon(cfg.delta):.2f}"
     print(f"\nFinal federated model: MAE {ev.mae_model:.3f} bpm, RMSE {ev.rmse_model:.3f} bpm")
-    print(f"Privacy: user-level (epsilon={eps}, delta={cfg.delta}) over {coord.accountant.steps} rounds")
+    if cfg.dp_enabled:
+        print(f"Privacy (user-level, zero-out adjacency, delta={cfg.delta}, up to {cfg.max_colluders} colluding devices):")
+        print(f"  vs. anyone holding the published model:  epsilon = {coord.release_epsilon():.2f}  ({coord.accountant.steps} rounds, q={cfg.sampling_rate})")
+        print(f"  vs. the operator (sees who took part):   epsilon = {coord.operator_epsilon():.2f}  (<= {cfg.max_rounds_per_device} rounds per device)")
+    else:
+        print("Privacy: raw data stayed on devices; the operator saw only masked updates and their sum.")
+        print("         No differential privacy (enable with --noise 1 or higher).")
     if a.compare:
         print(f"Centralised, non-private reference: MAE {centralised_baseline(devices, seed=a.seed):.3f} bpm")
     if a.show_transcript:

@@ -14,6 +14,7 @@ small vector of evaluation sums.
 
 from __future__ import annotations
 
+import secrets
 from dataclasses import dataclass
 
 import numpy as np
@@ -38,17 +39,23 @@ class TrainTask:
     clip: float
     noise_std: float  # std of the Gaussian noise *this device* adds to its clipped update
     threshold: int  # secure-aggregation threshold for this round
+    max_rounds_per_device: int  # devices refuse further training rounds after this many
 
 
 class Device:
     def __init__(self, user: UserData, test_fraction: float = 0.2, seed: int | None = None):
+        """``seed`` makes local SGD reproducible. DP noise never uses it (see ``_noise_rng``)."""
         self.id = user.user_id
         ex = build_examples(user)
         cut = int(len(ex) * (1 - test_fraction))
         # Temporal split: train on the past, evaluate on the most recent days.
         self.__train: Examples = ex.subset(np.arange(len(ex)) < cut)
         self.__test: Examples = ex.subset(np.arange(len(ex)) >= cut)
-        self._rng = np.random.default_rng(seed)
+        self._rng = np.random.default_rng(seed)  # SGD shuffling only
+        # DP noise must be unpredictable to the operator, so it is seeded from OS
+        # entropy and never from a public or reproducible seed.
+        self._noise_rng = np.random.default_rng(secrets.randbits(128))
+        self._rounds_joined = 0
         self._agg: SecAggClient | None = None
 
     # ---- Local computation ------------------------------------------------
@@ -65,7 +72,7 @@ class Device:
                     theta -= task.lr * g
         delta = clip_l2(theta - task.params, task.clip)
         if task.noise_std > 0:
-            delta = delta + self._rng.normal(0.0, task.noise_std, size=delta.shape)
+            delta = delta + self._noise_rng.normal(0.0, task.noise_std, size=delta.shape)
         return delta
 
     def _local_eval(self, params: np.ndarray) -> np.ndarray:
@@ -85,9 +92,17 @@ class Device:
 
     # ---- What the server can ask for --------------------------------------
 
-    def join_training(self, task: TrainTask) -> None:
-        """Train locally, then get ready to submit the (clipped, noised) update via secure aggregation."""
+    def join_training(self, task: TrainTask) -> bool:
+        """Train locally, then get ready to submit the (clipped, noised) update via secure aggregation.
+
+        Returns False, and does nothing, once this device has used up its participation cap:
+        that cap is what bounds the privacy cost against an operator who sees who takes part.
+        """
+        if self._rounds_joined >= task.max_rounds_per_device:
+            return False
+        self._rounds_joined += 1
         self._agg = SecAggClient(self.id, encode(self._local_update(task)), task.threshold)
+        return True
 
     def join_evaluation(self, params: np.ndarray, threshold: int) -> None:
         """Evaluate locally on held-out days; submit only the error sums, via secure aggregation."""
