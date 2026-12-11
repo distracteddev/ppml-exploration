@@ -9,8 +9,12 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import model
 from .client import Device
 from .data import UserData
+from .features import FEATURE_SPECS, TARGET_SCALE
+
+_SPECS = {f.name: (i, f) for i, f in enumerate(FEATURE_SPECS)}
 
 
 def noise_floor_mae(users: list[UserData], test_fraction: float = 0.2) -> float:
@@ -30,3 +34,28 @@ def noise_floor_mae(users: list[UserData], test_fraction: float = 0.2) -> float:
         abs_err += float(np.abs(u.truth.innovation[test.day + 1]).sum())
         n += len(test)
     return abs_err / n
+
+
+def effect_bpm(params: np.ndarray, devices: list[Device], change: dict[str, tuple[float, float]]) -> float:
+    """Mean change (bpm) in the predicted next-day RHR when each feature in ``change`` moves from low to high.
+
+    An intervention on the model, not a correlation in the data: every
+    held-out day is scored twice, identical except for the changed features
+    (raw units, as in ``FEATURE_SPECS``). If the model learned the generator's
+    mechanism, this matches the effect the generator built in. Change
+    features together when the generator moves them together (illness raises
+    temperature and respiration at once), since a model may split the credit
+    between correlated features arbitrarily.
+    """
+    cols = [(_SPECS[name], low, high) for name, (low, high) in change.items()]
+    diffs = []
+    for d in devices:
+        _, test = d._simulation_only_examples()
+        if len(test) == 0:
+            continue
+        X_low, X_high = test.X.copy(), test.X.copy()
+        for (i, spec), low, high in cols:
+            X_low[:, i] = (low - spec.center) / spec.scale
+            X_high[:, i] = (high - spec.center) / spec.scale
+        diffs.append(TARGET_SCALE * (model.predict(params, X_high) - model.predict(params, X_low)))
+    return float(np.mean(np.concatenate(diffs)))

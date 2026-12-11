@@ -10,9 +10,12 @@ import hashlib
 import numpy as np
 import pytest
 
+from ppml_hr import model
+from ppml_hr.client import Device
 from ppml_hr.data import SIGNALS, generate_population
 from ppml_hr.features import build_examples
-from ppml_hr.verify import noise_floor_mae
+from ppml_hr.server import Coordinator, FedConfig
+from ppml_hr.verify import effect_bpm, noise_floor_mae
 
 # sha256 of generate_population(4, n_days=60, seed=0) signals, recorded before
 # ground-truth recording was added: recording must not change the data.
@@ -76,3 +79,82 @@ def test_noise_floor_needs_truth():
     user = generate_population(1, n_days=60, seed=14)[0]
     with pytest.raises(ValueError):
         noise_floor_mae([dataclasses.replace(user, truth=None)])
+
+
+# ---- Effect recovery ---------------------------------------------------------------
+# Expected effects come from the generator spec (data.py), never from the model:
+#   alcohol tonight:        sens_alcohol ~ U(2, 7) bpm          -> population mean 4.5 bpm
+#   vigorous exercise today: sens_load ~ U(0.01, 0.05) bpm/min  -> 1 h = 60 min -> 1.8 bpm
+#   sleep debt, illness lead: direction only.
+# Illness moves several signals at once, so it is tested as the generator's
+# signature at severity 1 (temperature +0.45 C, respiration +1.4/min, SpO2 -1%):
+# models split credit between these correlated features arbitrarily.
+ALCOHOL_BPM = (2.0 + 7.0) / 2
+VIGOROUS_1H_BPM = (0.01 + 0.05) / 2 * 60
+INTERVENTIONS = {  # name: {feature: (low, high) in raw units}
+    "alcohol": {"alcohol": (0.0, 1.0)},
+    "vigorous_1h": {"hi_intensity_h": (0.0, 1.0)},
+    "sleep_debt_1h": {"sleep_debt_7d": (0.5, 1.5)},
+    "illness_signature": {"skin_temp_dev": (0.0, 0.45), "resp_rate_dev": (0.0, 1.4), "spo2_dev": (0.0, -1.0)},
+}
+
+
+@pytest.fixture(scope="module")
+def small_private_run():
+    devices = [Device(u, seed=u.user_id) for u in generate_population(150, n_days=150, seed=7)]
+    coord = Coordinator(devices, FedConfig(sampling_rate=0.3, min_participants=20, noise_multiplier=0.8))
+    for r in range(15):
+        coord.train_round(r)
+    return coord.params, devices
+
+
+@pytest.mark.parametrize("effect", INTERVENTIONS)
+def test_private_model_learns_the_direction_of_each_effect(small_private_run, effect):
+    params, devices = small_private_run
+    assert effect_bpm(params, devices, INTERVENTIONS[effect]) > 0
+
+
+def test_effect_of_a_feature_the_model_ignores_is_zero():
+    # Worked example: with all-zero parameters the network outputs a constant,
+    # so no intervention can change its prediction.
+    devices = [Device(u, seed=u.user_id) for u in generate_population(3, n_days=90, seed=15)]
+    params = np.zeros(model.n_params())
+    assert effect_bpm(params, devices, INTERVENTIONS["illness_signature"]) == 0.0
+
+
+def test_effect_rejects_unknown_feature():
+    devices = [Device(generate_population(1, n_days=90, seed=16)[0])]
+    with pytest.raises(KeyError):
+        effect_bpm(model.init_params(0), devices, {"caffeine": (0.0, 1.0)})
+
+
+# ---- Default-size run (slow) -----------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def default_private_run():
+    """The run `ppml-hr` does with default settings: 500 users, 240 days, 60 rounds, epsilon ~ 6.6."""
+    users = generate_population(500, 240, seed=0)
+    devices = [Device(u, seed=u.user_id) for u in users]
+    coord = Coordinator(devices, FedConfig())
+    for r in range(1, 61):
+        coord.train_round(r)
+    return coord, devices, users
+
+
+@pytest.mark.slow
+def test_private_model_recovers_alcohol_effect_size(default_private_run):
+    coord, devices, _ = default_private_run
+    assert effect_bpm(coord.params, devices, INTERVENTIONS["alcohol"]) == pytest.approx(ALCOHOL_BPM, rel=0.4)
+
+
+@pytest.mark.slow
+def test_private_model_recovers_vigorous_exercise_effect_size(default_private_run):
+    coord, devices, _ = default_private_run
+    assert effect_bpm(coord.params, devices, INTERVENTIONS["vigorous_1h"]) == pytest.approx(VIGOROUS_1H_BPM, rel=0.5)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("effect", ["sleep_debt_1h", "illness_signature"])
+def test_private_model_learns_direction_at_default_size(default_private_run, effect):
+    coord, devices, _ = default_private_run
+    assert effect_bpm(coord.params, devices, INTERVENTIONS[effect]) > 0
