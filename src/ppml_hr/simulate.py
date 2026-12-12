@@ -4,6 +4,8 @@
     ppml-hr --noise 1             # add user-level differential privacy on top
     ppml-hr --compare             # also train a centralised, non-private model for reference
     ppml-hr --show-transcript     # print what the server operator actually saw
+    ppml-hr --verify              # compare with the noise floor and the effects built into the data
+    ppml-hr --tradeoff            # train with and without DP on several seeds and compare (several minutes)
     ppml-hr --dataset pmdata      # train and evaluate on real users, also lifesnaps
                                   #   (fetch first: python -m ppml_hr.datasets fetch pmdata)
 """
@@ -12,7 +14,10 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import math
 import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +30,8 @@ from .datasets import DATASETS
 from .features import to_bpm
 from .secagg import KeyAdvert, UnmaskResponse
 from .server import Coordinator, FedConfig
+from .tradeoff import format_table, tradeoff
+from .verify import report
 
 
 def centralised_baseline(devices: list[Device], epochs: int = 30, lr: float = 0.05, batch: int = 64, seed: int = 0) -> float:
@@ -74,19 +81,21 @@ def print_transcript_sample(coord: Coordinator, n_vals: int = 4) -> None:
     print("  Only after unmasking does the operator obtain the noised *sum* of updates.")
 
 
+def _synthetic(a: argparse.Namespace) -> tuple[Callable[..., list[UserData]], str]:
+    """The --generator's population as ``f(seed=k)``, and how it was set."""
+    if a.generator == "pooled":
+        return partial(pooled_population, a.users, a.days), f"calibrated to {', '.join(DATASETS)}"
+    if a.generator == "literature":
+        return partial(generate_population, a.users, a.days), "hand-set from the literature"
+    settings = load_preset(PRESETS_DIR / f"{a.generator}.json")
+    return partial(generate_population, a.users, a.days, settings=settings), f"calibrated to {a.generator}"
+
+
 def _load_users(a: argparse.Namespace) -> list[UserData]:
     if a.dataset == "synthetic":
-        if a.generator == "pooled":
-            how = f"calibrated to {', '.join(DATASETS)}"
-            users = pooled_population(a.users, a.days, seed=a.seed)
-        elif a.generator == "literature":
-            how = "hand-set from the literature"
-            users = generate_population(a.users, a.days, seed=a.seed)
-        else:
-            how = f"calibrated to {a.generator}"
-            users = generate_population(a.users, a.days, seed=a.seed, settings=load_preset(PRESETS_DIR / f"{a.generator}.json"))
+        population, how = _synthetic(a)
         print(f"Generating {a.users} synthetic users x {a.days} days ({how}); each device builds its own features...")
-        return users
+        return population(seed=a.seed)
     root = a.data_dir or Path("data") / a.dataset
     if not root.is_dir():
         raise SystemExit(f"{root} not found; fetch it first: python -m ppml_hr.datasets fetch {a.dataset}")
@@ -166,7 +175,7 @@ def main(argv: list[str] | None = None) -> None:
                     help="synthetic users' settings: calibrated to all real datasets (default), "
                     "the original hand-set values, or one dataset's preset")
     ap.add_argument("--data-dir", type=Path, help="where the dataset was fetched (default: data/<dataset>)")
-    ap.add_argument("--users", type=int, default=500, help="synthetic only")
+    ap.add_argument("--users", type=int, default=None, help="synthetic only; default 500, 1000 with --tradeoff")
     ap.add_argument("--days", type=int, default=240, help="synthetic only")
     ap.add_argument("--rounds", type=int, default=60)
     ap.add_argument("--sampling-rate", type=float, help="default 0.1 (synthetic), 1 (real datasets)")
@@ -188,12 +197,33 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--sim-to-real", action="store_true",
                     help="with a real --dataset: also train on synthetic users (calibrated, and hand-set) and "
                     "score every model on the same held-out real nights")
+    ap.add_argument("--verify", action="store_true", help="check the model against the generator's ground truth")
+    ap.add_argument("--tradeoff", action="store_true",
+                    help="sweep DP settings over several seeds and compare privacy with accuracy "
+                         "(uses each sigma's own rounds and per-device cap, seeds 0..N-1 and --sigmas; "
+                         "--rounds, --max-rounds-per-device, --noise, --seed and --eval-every are ignored)")
+    ap.add_argument("--sigmas", default="0,1,2,3", help="with --tradeoff: noise multipliers to compare (0 = no DP); 0-3 use the README's "
+                         "schedules, any other value 80 rounds with at most 8 per device")
+    ap.add_argument("--seeds", type=int, default=5, help="with --tradeoff: seeds per setting, 0..N-1")
     a = ap.parse_args(argv)
+    if a.users is None:
+        # The sweep defaults to a larger population, where DP noise is shared across
+        # more devices; even so, its seed-to-seed spread decides what it can resolve.
+        a.users = 1000 if a.tradeoff else 500
+    if a.tradeoff:
+        for flag in ("verify", "compare", "show_transcript"):
+            if getattr(a, flag):
+                ap.error(f"--tradeoff cannot be combined with --{flag.replace('_', '-')}")
     if a.sim_to_real and a.dataset == "synthetic":
         ap.error("--sim-to-real needs a real --dataset")
+    if a.dataset != "synthetic":
+        # Both need the generator: --verify reads its ground truth, --tradeoff regenerates per seed.
+        for flag in ("verify", "tradeoff"):
+            if getattr(a, flag):
+                ap.error(f"--{flag} needs synthetic data, not --dataset {a.dataset}")
 
     t0 = time.time()
-    users = _load_users(a)
+    users = [] if a.tradeoff else _load_users(a)
     _fill_population_defaults(a, len(users))
     cfg_kwargs = dict(
         sampling_rate=a.sampling_rate, clip=a.clip, noise_multiplier=a.noise, min_participants=a.min_participants,
@@ -205,6 +235,24 @@ def main(argv: list[str] | None = None) -> None:
         cfg = FedConfig(**cfg_kwargs)
     except ValueError as e:
         ap.error(str(e))
+
+    if a.tradeoff:
+        try:
+            sigmas = [float(s) for s in a.sigmas.split(",")]
+        except ValueError:
+            ap.error(f"--sigmas must be comma-separated numbers, not {a.sigmas!r}")
+        if not all(math.isfinite(s) and s >= 0 for s in sigmas):
+            # Checked here, not in the workers, so a bad value fails before minutes of training.
+            ap.error(f"--sigmas must be finite and >= 0, not {a.sigmas!r}")
+        if a.seeds < 1:
+            ap.error("--seeds must be at least 1")
+        population, how = _synthetic(a)
+        print(f"Training {len(sigmas)} settings x {a.seeds} seeds on {a.users} users x {a.days} days ({how}), in parallel...")
+        rows = tradeoff(sigmas, a.seeds, population, base=cfg)
+        title = f"Privacy/utility trade-off: {a.users} users x {a.days} days, seeds 0-{a.seeds - 1} (simulation-only)"
+        print(format_table(rows, title))
+        print(f"\nDone in {time.time() - t0:.0f}s.")
+        return
 
     devices = [Device(u, seed=a.seed * 100_003 + u.user_id) for u in users]
     if a.sim_to_real:
@@ -242,8 +290,13 @@ def main(argv: list[str] | None = None) -> None:
     else:
         print("Privacy: raw data stayed on devices; the operator saw only masked updates and their sum.")
         print("         No differential privacy (enable with --noise 1 or higher).")
+    maes = {"federated model": ev.mae_model}
     if a.compare:
-        print(f"Centralised, non-private reference: MAE {centralised_baseline(devices, seed=a.seed):.3f} bpm")
+        maes["centralised, non-private"] = centralised_baseline(devices, seed=a.seed)
+        print(f"Centralised, non-private reference: MAE {maes['centralised, non-private']:.3f} bpm")
+    if a.verify:
+        maes |= {"tomorrow = today": ev.mae_persistence, "tomorrow = my 28-day mean": ev.mae_baseline}
+        print("\n" + report(coord.params, devices, users, maes))
     if a.show_transcript:
         print_transcript_sample(coord)
     print(f"\nDone in {time.time() - t0:.0f}s.")

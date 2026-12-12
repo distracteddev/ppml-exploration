@@ -44,15 +44,19 @@ here.
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest                         # 54 tests, ~20s
+.venv/bin/pytest                         # 85 fast tests, ~35s
+.venv/bin/pytest -m slow                 # default-size verification, ~45s
 .venv/bin/ppml-hr --compare --show-transcript   # default threat model, ~1 min
+.venv/bin/ppml-hr --compare --verify     # check against the data's ground truth
+.venv/bin/ppml-hr --tradeoff             # compare DP settings over 5 seeds, ~5 min on 12 cores
 ```
 
 Useful flags: `--noise 1` (add differential privacy),
 `--noise 2 --rounds 80 --max-rounds-per-device 8` (stronger DP),
 `--max-colluders`, `--dropout 0.2` (flakier devices), `--users`,
 `--sampling-rate`, `--clip`, `--generator literature` (the original
-hand-set synthetic users), `--dataset pmdata` (real users; see "Real data").
+hand-set synthetic users), `--dataset pmdata` (real users; see "Real data");
+with `--tradeoff`, `--sigmas 0,1,2` and `--seeds 5`.
 
 ## The prediction task
 
@@ -88,6 +92,7 @@ original hand-set generator (`--generator literature`):
 
 | Predictor | Calibrated | Hand-set |
 |---|---|---|
+| Noise floor: an oracle that knows everything but tomorrow's random noise (see below) | 1.97 | 0.92 |
 | "Tomorrow = today" | 3.39 | 2.01 |
 | "Tomorrow = my 28-day average" | 3.03 | 1.91 |
 | **Federated + secure aggregation (default, 60 rounds)** | **2.43** | **1.29** |
@@ -113,8 +118,53 @@ below). With 500 users, strong DP costs accuracy. Real deployments with 10^5+
 users get much smaller ε for the same accuracy, because the noise is shared
 across more people.
 
+### Verifying what the model learned
+
+Because the data is synthetic, the generator's ground truth (`UserData.truth`,
+simulation-only) gives answers that do not come from the model.
+`ppml-hr --verify` and `tests/test_verification.py` check two things:
+
+- **How close to achievable.** The noise floor is the MAE of an oracle that knows
+  every user's traits and hidden state and misses only tomorrow's fresh AR noise.
+  No predictor can beat it. It is slightly optimistic (the oracle also knows
+  tomorrow night's sleep and illness), so ratios to it overstate the gap a little.
+- **Learned for the right reasons.** Setting one input high, then low, on every
+  held-out day measures the effect the model has learned. Hand-set generator:
+  alcohol 4.45 bpm (built in: 4.5), an hour of vigorous exercise 1.33 bpm
+  (1.8). Calibrated default, whose effects each preset's `effect_scale`
+  multiplies: alcohol 5.26 bpm (built in: 5.74), exercise 1.23 bpm (2.30).
+  In both, sleep debt and the illness signature (temperature, respiration and
+  SpO2 together) raise the prediction, as they should.
+
 The evaluation is itself federated: each device scores the model on its own
 held-out days and only the error *sums* go through secure aggregation.
+
+### Choosing a DP setting: `ppml-hr --tradeoff`
+
+The MAE cost of light DP is about the size of the seed-to-seed spread, so one
+run cannot choose between settings. `--tradeoff` trains each setting on the
+same 1000-user population for each of 5 seeds and reports mean [min to max],
+which shows whether two settings actually differ. Measured on the hand-set
+generator (`--tradeoff --generator literature`; 288 s on 12 cores;
+DP noise comes from OS entropy, so a rerun reproduces the no-DP row exactly and
+the DP rows only approximately):
+
+| Setting | ε holders | ε operator | MAE | × floor | Alcohol (4.50) | Exercise (1.80) | Sleep debt, illness > 0 |
+|---|---|---|---|---|---|---|---|
+| No DP, 60 rounds | – | – | 1.293 [1.264–1.323] | 1.40 [1.37–1.42] | 4.46 [4.21–4.60] | 1.55 [1.25–2.00] | 5/5, 5/5 |
+| σ = 1, 60 rounds, ≤ 12 | 6.61 | 22.13 | 1.315 [1.281–1.363] | 1.43 [1.39–1.47] | 4.42 [4.25–4.55] | 1.51 [1.09–2.08] | 5/5, 5/5 |
+| σ = 2, 80 rounds, ≤ 8 | 2.31 | 7.09 | 1.329 [1.314–1.345] | 1.44 [1.42–1.46] | 4.23 [4.08–4.45] | 1.33 [0.76–2.27] | 5/5, 5/5 |
+| σ = 3, 80 rounds, ≤ 8 | 1.36 | 4.43 | 1.377 [1.331–1.421] | 1.49 [1.46–1.53] | 4.45 [4.32–4.63] | 1.63 [0.96–2.55] | 5/5, 5/5 |
+
+At this size DP up to σ = 2 costs under 0.04 bpm, inside the no-DP row's own
+0.06 bpm spread, so these runs cannot tell no DP, σ = 1 and σ = 2 apart; σ = 3
+is the first setting whose cost stands clear of the spread. Every setting
+recovers the alcohol effect and gets sleep debt and illness right on every
+seed. The exercise effect is too noisy to compare settings: under DP it fell
+below half its built-in size on some seeds. `--sigmas` and `--seeds` change the
+grid (σ 0–3 use the schedules above; other values use 80 rounds, ≤ 8 per
+device); `--users` changes the population, and run time grows faster than
+linearly with it.
 
 ## Real data
 
@@ -306,7 +356,10 @@ src/ppml_hr/
   client.py    Device: local training/eval, protocol participant
   server.py    Coordinator: rounds, dropouts, transcript, federated evaluation
   simulate.py  CLI
-tests/         crypto/secagg/DP properties; learning and transcript checks
+  verify.py    simulation-only checks against the generator's ground truth
+  tradeoff.py  sweep of DP settings over seeds, scored with verify.py
+tests/         crypto/secagg/DP properties; learning, transcript and trade-off sweep checks
+verification.md  what each test layer verifies and how to run it
 ```
 
 ## Directions to explore next

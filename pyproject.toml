@@ -23,3 +23,6 @@ ppml_hr = ["presets/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# The default run stays fast; `pytest -m slow` runs the default-size verification.
+addopts = "-m 'not slow'"
+markers = ["slow: trains at the default size (about a minute); run with -m slow"]

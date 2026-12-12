@@ -208,7 +208,7 @@ def pooled_population(n_users: int, n_days: int = 240, seed: int = 0) -> list[Us
     for i, (path, n) in enumerate(zip(presets, counts)):
         settings = dataclasses.replace(load_preset(path), absent_signals=())
         for u in generate_population(int(n), n_days, seed=seed * 1000 + i, settings=settings):
-            users.append(UserData(len(users), u.signals, u.start_weekday))
+            users.append(dataclasses.replace(u, user_id=len(users)))
     return users
 
 
