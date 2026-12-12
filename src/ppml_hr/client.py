@@ -70,7 +70,13 @@ class Device:
                     idx = order[i : i + task.batch_size]
                     _, g = model.loss_and_grad(theta, X[idx], y[idx])
                     theta -= task.lr * g
-        delta = clip_l2(theta - task.params, task.clip)
+        delta = theta - task.params
+        if not np.isfinite(delta).all():
+            # Local SGD can blow up on unusual data (several large features at
+            # once). A non-finite update would poison the sum or fail to encode;
+            # contributing nothing this round is safe and is still clipped and noised.
+            delta = np.zeros_like(delta)
+        delta = clip_l2(delta, task.clip)
         if task.noise_std > 0:
             delta = delta + self._noise_rng.normal(0.0, task.noise_std, size=delta.shape)
         return delta
