@@ -370,3 +370,16 @@ def test_stanford_drops_nights_longer_than_a_day(tmp_path):
     for k in ("sleep_efficiency", "deep_sleep_min", "rem_sleep_min"):
         assert np.isnan(s[k][1]) and not np.isnan(s[k][0])
     np.testing.assert_array_equal(s["rhr"], [60, 61])  # the rest of that day stays
+
+
+def test_stanford_drops_rhr_far_above_the_persons_own_median(tmp_path):
+    # 130-154 bpm "at rest" nights sit 64-73 bpm above their owner's median, with a
+    # gap below them; under 50 bpm above it, raised nights may be real illness.
+    rhr = [60.0] * 9 + [111.0, 110.0]  # median 60: more than +50 goes
+    rows = [{"user": "AAA", "date": f"2024-01-{d + 1:02d}", "rhr": v, "steps": 5000} for d, v in enumerate(rhr)]
+
+    [user] = load_stanford(_write_stanford_daily(tmp_path, rows))
+    s = user.signals
+
+    np.testing.assert_array_equal(s["rhr"], [60.0] * 9 + [np.nan, 110.0])
+    assert s["steps"][9] == 5000  # the rest of that day stays
