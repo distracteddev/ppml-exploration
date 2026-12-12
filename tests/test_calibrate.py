@@ -13,7 +13,7 @@ def test_calibration_recovers_known_settings():
         ar_coef=(0.6, 0.95), ar_sd=(1.05, 2.4),
         sleep_need_mean=7.0, sleep_need_sd=0.6, sleep_night_sd=1.0,
         steps_median=11000.0, steps_person_sd=0.5, steps_day_sd=0.5,
-        missing_rate=0.15,
+        missing_rate=0.15, effect_scale=0.5,
     )
     # The "real" population uses its own seed, unrelated to calibration's simulations.
     observed = generate_population(200, n_days=150, seed=123, settings=truth)
@@ -31,16 +31,18 @@ def test_calibration_recovers_known_settings():
     assert fitted.steps_person_sd == pytest.approx(truth.steps_person_sd, rel=0.2)
     assert fitted.steps_day_sd == pytest.approx(truth.steps_day_sd, rel=0.15)
     assert fitted.missing_rate == pytest.approx(truth.missing_rate, abs=0.02)
+    assert fitted.effect_scale == pytest.approx(truth.effect_scale, abs=0.15)
 
 
 def test_calibration_reports_statistics_it_cannot_match():
-    # A perfectly steady RHR: the generator's built-in effects (alcohol, workouts,
-    # sleep debt, illness) move RHR from night to night whatever the settings say.
+    # RHR that alternates high and low every night has a lag-1 autocorrelation
+    # near -1; the generator's day-to-day persistence cannot go below 0.
     observed = generate_population(100, n_days=150, seed=3)
     for u in observed:
-        u.signals["rhr"] = np.where(np.isnan(u.signals["rhr"]), np.nan, 60.0 + u.user_id % 10)
+        swing = np.where(np.arange(u.n_days) % 2 == 0, 3.0, -3.0)
+        u.signals["rhr"] = np.where(np.isnan(u.signals["rhr"]), np.nan, 60.0 + u.user_id % 10 + swing)
 
     result = calibrate(observed)
 
-    assert "rhr_change_sd" in result.unmatched
+    assert "rhr_autocorr" in result.unmatched
     assert "sleep_level_median" not in result.unmatched

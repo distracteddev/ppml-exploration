@@ -23,7 +23,8 @@ from .data import GeneratorSettings, UserData, generate_population
 MIN_VALUES = 30  # a user contributes to a statistic only with this many values
 _SIM_USERS = 300
 _ITERATIONS = 25
-MATCH_TOLERANCE = 0.05  # a statistic is matched when within 5% of its target
+MATCH_TOLERANCE = 0.05  # a statistic is matched when within 5% of its target,
+MATCH_FLOOR = 0.01  # or within this much, for targets near zero
 
 
 def _per_user(users: list[UserData], signal: str, f: Callable[[np.ndarray], float]) -> np.ndarray:
@@ -40,6 +41,21 @@ def _lag1_autocorr(x: np.ndarray) -> float:
 def _change_sd(x: np.ndarray) -> float:
     dx = np.diff(x)
     return float(np.nanstd(dx)) if np.isfinite(dx).sum() >= MIN_VALUES // 2 else np.nan
+
+
+def _sleep_debt_slope(u: UserData) -> float:
+    """How much RHR rises per hour of mean nightly shortfall below 8 h over the last 7 nights."""
+    sleep, rhr = u.signals["sleep_hours"], u.signals["rhr"]
+    if len(sleep) < 7:
+        return np.nan
+    windows = np.lib.stride_tricks.sliding_window_view(np.clip(8.0 - sleep, 0, None), 7)
+    enough = np.isfinite(windows).sum(axis=1) >= 4
+    debt = np.full(len(sleep), np.nan)
+    debt[6:][enough] = np.nanmean(windows[enough], axis=1)
+    ok = np.isfinite(debt) & np.isfinite(rhr)
+    if ok.sum() < MIN_VALUES or np.std(debt[ok]) < 0.1:
+        return np.nan
+    return float(np.polyfit(debt[ok], rhr[ok], 1)[0])
 
 
 def _worn_steps(x: np.ndarray) -> np.ndarray:
@@ -60,6 +76,9 @@ def statistics(users: list[UserData]) -> dict[str, float]:
     put("rhr_level_sd", rhr_level, np.std)
     put("rhr_autocorr", _per_user(users, "rhr", _lag1_autocorr), np.median)
     put("rhr_change_sd", _per_user(users, "rhr", _change_sd), np.median)
+    with np.errstate(all="ignore"):
+        slopes = np.array([_sleep_debt_slope(u) for u in users])
+    put("rhr_sleep_debt_slope", slopes[np.isfinite(slopes)], np.median)
 
     sleep_level = _per_user(users, "sleep_hours", np.nanmean)
     put("sleep_level_median", sleep_level, np.median)
@@ -101,6 +120,8 @@ _UPDATES: dict[str, tuple[str, Callable[[object, float, float], object]]] = {
     "steps_person_sd": ("steps_person_sd", lambda v, t, m: max(v * t / m, 0.01)),
     "steps_day_sd": ("steps_day_sd", lambda v, t, m: max(v * t / m, 0.01)),
     "missing_rate": ("missing_rate", lambda v, t, m: float(np.clip(v + (t - m), 0.0, 0.9))),
+    # The slope is proportional to effect_scale; a flat or negative real slope means no effect.
+    "effect_scale": ("rhr_sleep_debt_slope", lambda v, t, m: max(v * t / m, 0.0) if m > 0.05 else v),
 }
 
 
@@ -117,7 +138,7 @@ class Calibration:
         just its settings, differs from the data."""
         return tuple(
             k for k, t in self.targets.items()
-            if abs(self.achieved[k] - t) > MATCH_TOLERANCE * max(abs(t), 1e-9)
+            if abs(self.achieved[k] - t) > max(MATCH_TOLERANCE * abs(t), MATCH_FLOOR)
         )
 
 

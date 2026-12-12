@@ -83,6 +83,9 @@ class GeneratorSettings:
     steps_person_sd: float = 0.35  # log-scale spread of typical steps across people
     steps_day_sd: float = 0.35  # log-scale day-to-day variation
     missing_rate: float = 0.05  # fraction of days with no record at all
+    # Scales every behavioural effect on RHR together (alcohol, training load,
+    # sleep debt, illness); 1 keeps the literature-based sizes below.
+    effect_scale: float = 1.0
 
 
 def generate_population(
@@ -153,10 +156,10 @@ def generate_population(
             base_rhr
             + fitness_drift * (t / D)
             + ar
-            + sens_alcohol * prev_alcohol
-            + sens_load * prev_hi
-            + sens_sleep * sleep_debt
-            + 4.0 * ill_rhr
+            + st.effect_scale * sens_alcohol * prev_alcohol
+            + st.effect_scale * sens_load * prev_hi
+            + st.effect_scale * sens_sleep * sleep_debt
+            + st.effect_scale * 4.0 * ill_rhr
         )
         rhr_dev = rhr - base_rhr - fitness_drift * (t / D)
         hrv = base_hrv * np.exp(-0.035 * rhr_dev + rng.normal(0, 0.12, U))
