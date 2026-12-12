@@ -487,13 +487,27 @@ def load_daily(name: str, path: Path | None = None) -> list[UserData]:
     return _DAILY[name][1](daily)
 
 
+def load_dataset(name: str, data_dir: Path | None = None) -> list[UserData]:
+    """A real dataset's users: from a copy fetched into ``data_dir``, or by
+    default from its committed daily table."""
+    if data_dir is None:
+        return load_daily(name)
+    if not Path(data_dir).is_dir():
+        raise SystemExit(f"{data_dir} not found; fetch it first: python -m ppml_hr.datasets fetch {name} {data_dir}")
+    return DATASETS[name][1](Path(data_dir))
+
+
 def main(argv: list[str] | None = None) -> None:
-    """``python -m ppml_hr.datasets fetch <dataset> [cache_dir]``"""
+    """``python -m ppml_hr.datasets fetch <dataset> [cache_dir]``: download and summarise.
+    ``python -m ppml_hr.datasets export <dataset> [cache_dir]``: rewrite its committed daily table."""
     args = sys.argv[1:] if argv is None else argv
-    if len(args) not in (2, 3) or args[0] != "fetch" or args[1] not in DATASETS:
-        sys.exit(f"usage: python -m ppml_hr.datasets fetch {{{','.join(DATASETS)}}} [cache_dir]")
+    if len(args) not in (2, 3) or args[0] not in ("fetch", "export") or args[1] not in DATASETS:
+        sys.exit(f"usage: python -m ppml_hr.datasets {{fetch,export}} {{{','.join(DATASETS)}}} [cache_dir]")
     fetch, load = DATASETS[args[1]]
     cache = Path(args[2]) if len(args) == 3 else Path("data") / args[1]
+    if args[0] == "export":
+        print(f"wrote {export_daily(args[1], cache)}")
+        return
     for u in load(fetch(cache)):
         n_rhr = int(np.sum(~np.isnan(u.signals["rhr"])))
         print(f"user {u.user_id:2d}: {u.n_days:3d} days, {n_rhr:3d} with RHR")

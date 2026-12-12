@@ -213,14 +213,15 @@ def pooled_population(n_users: int, n_days: int = 240, seed: int = 0) -> list[Us
 
 
 def main(argv: list[str] | None = None) -> None:
-    """``python -m ppml_hr.calibrate <dataset> [data_dir]``: fit and save that dataset's preset."""
-    from .datasets import DATASETS, SOURCES
+    """``python -m ppml_hr.calibrate <dataset> [data_dir]``: fit and save that dataset's preset,
+    from its committed daily table unless a fetched copy is given."""
+    from .datasets import DATASETS, SOURCES, load_dataset
 
     args = sys.argv[1:] if argv is None else argv
     if len(args) not in (1, 2) or args[0] not in DATASETS:
         sys.exit(f"usage: python -m ppml_hr.calibrate {{{','.join(DATASETS)}}} [data_dir]")
     name = args[0]
-    users = DATASETS[name][1](Path(args[1]) if len(args) == 2 else Path("data") / name)
+    users = load_dataset(name, Path(args[1]) if len(args) == 2 else None)
     users = [u for u in users if np.isfinite(u.signals["rhr"]).any()]
     result = calibrate(users)
     PRESETS_DIR.mkdir(exist_ok=True)

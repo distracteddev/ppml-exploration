@@ -44,7 +44,7 @@ here.
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest                         # 88 fast tests, ~45s
+.venv/bin/pytest                         # 93 fast tests, ~45s
 .venv/bin/pytest -m slow                 # default-size verification, ~45s
 .venv/bin/ppml-hr --compare --show-transcript   # default threat model, ~1 min
 .venv/bin/ppml-hr --compare --verify     # check against the data's ground truth
@@ -181,9 +181,10 @@ sleep debt came out positive on only 4 of 5 seeds:
 ## Real data
 
 Three public datasets, each downloadable without an access request, calibrate
-the generator and serve as evaluation targets. Raw data is fetched into the
-gitignored `data/` folder and never committed; `src/ppml_hr/presets/` holds
-only the settings fitted to each.
+the generator and serve as evaluation targets. Each one's daily table (per
+participant and day, the values the loader reads) is committed in
+`src/ppml_hr/real_data/` as JSON, 1.1 MB in all, so they work without a
+download. `src/ppml_hr/presets/` holds the generator settings fitted to each.
 
 | Dataset | Device | Users with RHR | Nights | Nightly RHR used | Signals it lacks |
 |---|---|---|---|---|---|
@@ -199,10 +200,14 @@ the 7 nights whose RHR "at rest" is more than 50 bpm above that person's
 median. Raised nights below that stay, since some are real illness.
 
 ```sh
-python -m ppml_hr.datasets fetch pmdata      # also lifesnaps (615 MB), stanford (378 MB)
-ppml-hr --dataset pmdata --compare           # train and score on the real users
+ppml-hr --dataset pmdata --compare           # train and score on the real users; also lifesnaps, stanford
 ppml-hr --dataset pmdata --sim-to-real       # train on synthetic users, score on real ones
 python -m ppml_hr.calibrate pmdata           # refit that dataset's preset
+
+# Rebuilding a daily table from the source (lifesnaps 615 MB, stanford 378 MB):
+python -m ppml_hr.datasets fetch pmdata      # download into data/pmdata (gitignored)
+python -m ppml_hr.datasets export pmdata     # rewrite real_data/pmdata.json from it
+ppml-hr --dataset pmdata --data-dir data/pmdata   # or use the fetched copy directly
 ```
 
 On a real dataset, every device joins every round, the minimum round size is
@@ -257,8 +262,8 @@ more loosely for small datasets. The default synthetic population draws
 users from all three presets in proportion to their real user counts.
 
 Caveats: Stanford's dates are shifted for de-identification, so its weekdays
-are not real. PMData is licensed for non-commercial use only. The Stanford
-data has no stated licence; its preset holds only fitted summary values.
+are not real. PMData is licensed for non-commercial use only, and the Stanford
+data has no stated licence.
 
 ## How a training round works
 
@@ -361,9 +366,10 @@ Both numbers are printed at the end of every run.
 ```
 src/ppml_hr/
   data.py      synthetic wearable data generator
-  datasets.py  fetch and load the public datasets as users
+  datasets.py  fetch and load the public datasets as users; export daily tables
   calibrate.py fit the generator to a dataset; presets; pooled population
-  presets/     fitted settings per dataset (summary values, no raw data)
+  presets/     fitted settings per dataset (summary values)
+  real_data/   each public dataset's daily table, as JSON
   features.py  on-device features, public normalisation constants
   model.py     numpy MLP over a flat parameter vector
   crypto.py    X25519, HKDF, AES-CTR PRG, AES-GCM, Shamir sharing

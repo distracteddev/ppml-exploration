@@ -171,3 +171,21 @@ def test_each_dataset_loads_the_same_from_its_exported_json(tmp_path):
             assert (a.user_id, a.start_weekday) == (b.user_id, b.start_weekday)
             for k in a.signals:
                 np.testing.assert_array_equal(a.signals[k], b.signals[k], err_msg=f"{name} {k}")
+
+
+def test_the_real_datasets_are_committed_and_used_without_a_download(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)  # no data/ folder here: nothing fetched
+
+    main(["--dataset", "pmdata", "--rounds", "1", "--eval-every", "1"])
+
+    assert "Loaded pmdata: 16 users with RHR" in capsys.readouterr().out
+
+
+def test_each_committed_dataset_has_the_users_the_readme_reports():
+    from ppml_hr.datasets import load_daily
+
+    # README, "Real data": users with RHR, of all participants.
+    for name, with_rhr, total in (("pmdata", 16, 16), ("lifesnaps", 43, 71), ("stanford", 117, 118)):
+        users = load_daily(name)
+        assert len(users) == total
+        assert sum(np.isfinite(u.signals["rhr"]).any() for u in users) == with_rhr
