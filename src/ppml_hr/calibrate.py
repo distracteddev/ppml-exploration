@@ -189,6 +189,29 @@ def load_preset(path: Path) -> GeneratorSettings:
     return GeneratorSettings(**{k: tuple(v) if k in tuples else v for k, v in raw.items()})
 
 
+def pooled_population(n_users: int, n_days: int = 240, seed: int = 0) -> list[UserData]:
+    """Synthetic users drawn from every committed preset, in proportion to how many
+    real users each was fitted to: the generator calibrated to all the real data.
+
+    Every signal is kept, including those some datasets lack, so the population
+    shows the full feature set; settings no dataset could fit (e.g. alcohol)
+    keep their literature values.
+    """
+    presets = sorted(PRESETS_DIR.glob("*.json"))
+    weights = np.array([json.loads(p.read_text())["users"] for p in presets], dtype=float)
+    # Largest-remainder rounding: the counts add up to n_users exactly.
+    exact = n_users * weights / weights.sum()
+    counts = np.floor(exact).astype(int)
+    counts[np.argsort(counts - exact)[: n_users - counts.sum()]] += 1
+
+    users: list[UserData] = []
+    for i, (path, n) in enumerate(zip(presets, counts)):
+        settings = dataclasses.replace(load_preset(path), absent_signals=())
+        for u in generate_population(int(n), n_days, seed=seed * 1000 + i, settings=settings):
+            users.append(UserData(len(users), u.signals, u.start_weekday))
+    return users
+
+
 def main(argv: list[str] | None = None) -> None:
     """``python -m ppml_hr.calibrate <dataset> [data_dir]``: fit and save that dataset's preset."""
     from .datasets import DATASETS, SOURCES

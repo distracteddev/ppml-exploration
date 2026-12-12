@@ -18,6 +18,7 @@ import numpy as np
 
 from . import model
 from .client import Device
+from .calibrate import PRESETS_DIR, load_preset, pooled_population
 from .data import UserData, generate_population
 from .datasets import DATASETS
 from .features import to_bpm
@@ -74,8 +75,17 @@ def print_transcript_sample(coord: Coordinator, n_vals: int = 4) -> None:
 
 def _load_users(a: argparse.Namespace) -> list[UserData]:
     if a.dataset == "synthetic":
-        print(f"Generating {a.users} synthetic users x {a.days} days; each device builds its own features...")
-        return generate_population(a.users, a.days, seed=a.seed)
+        if a.generator == "pooled":
+            how = f"calibrated to {', '.join(DATASETS)}"
+            users = pooled_population(a.users, a.days, seed=a.seed)
+        elif a.generator == "literature":
+            how = "hand-set from the literature"
+            users = generate_population(a.users, a.days, seed=a.seed)
+        else:
+            how = f"calibrated to {a.generator}"
+            users = generate_population(a.users, a.days, seed=a.seed, settings=load_preset(PRESETS_DIR / f"{a.generator}.json"))
+        print(f"Generating {a.users} synthetic users x {a.days} days ({how}); each device builds its own features...")
+        return users
     root = a.data_dir or Path("data") / a.dataset
     if not root.is_dir():
         raise SystemExit(f"{root} not found; fetch it first: python -m ppml_hr.datasets fetch {a.dataset}")
@@ -103,6 +113,9 @@ def _fill_population_defaults(a: argparse.Namespace, n_users: int) -> None:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", choices=("synthetic", *DATASETS), default="synthetic")
+    ap.add_argument("--generator", choices=("pooled", "literature", *DATASETS), default="pooled",
+                    help="synthetic users' settings: calibrated to all real datasets (default), "
+                    "the original hand-set values, or one dataset's preset")
     ap.add_argument("--data-dir", type=Path, help="where the dataset was fetched (default: data/<dataset>)")
     ap.add_argument("--users", type=int, default=500, help="synthetic only")
     ap.add_argument("--days", type=int, default=240, help="synthetic only")

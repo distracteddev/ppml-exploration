@@ -75,3 +75,11 @@ def test_cli_trains_on_lifesnaps_file(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "Loaded lifesnaps: 10 users" in out
     assert "Final federated model" in out
+
+
+def test_synthetic_users_are_calibrated_to_the_real_datasets_by_default(capsys):
+    main(["--users", "60", "--days", "90", "--rounds", "2", "--eval-every", "2"])
+    assert "calibrated to pmdata, lifesnaps, stanford" in capsys.readouterr().out
+
+    main(["--generator", "literature", "--users", "60", "--days", "90", "--rounds", "2", "--eval-every", "2"])
+    assert "hand-set" in capsys.readouterr().out

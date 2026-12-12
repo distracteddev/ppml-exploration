@@ -82,3 +82,19 @@ def test_each_dataset_has_a_committed_preset_that_generates(name):
 
     for signal in settings.absent_signals:
         assert all(np.isnan(u.signals[signal]).all() for u in users)
+
+
+def test_the_pooled_population_mixes_the_presets_by_their_user_counts():
+    from ppml_hr.calibrate import PRESETS_DIR, pooled_population
+
+    presets = [json.loads((PRESETS_DIR / f"{n}.json").read_text()) for n in ("pmdata", "lifesnaps", "stanford")]
+    n_real = sum(p["users"] for p in presets)
+    expected_missing = sum(p["users"] * p["settings"]["missing_rate"] for p in presets) / n_real
+
+    users = pooled_population(10 * n_real, n_days=120, seed=0)
+
+    assert len(users) == 10 * n_real
+    assert sorted(u.user_id for u in users) == list(range(len(users)))
+    assert not any(np.isnan(u.signals[k]).all() for u in users for k in ("hrv", "spo2", "alcohol"))
+    missing = np.mean([np.isnan(u.signals["rhr"]).mean() for u in users])
+    assert missing == pytest.approx(expected_missing, abs=0.01)
