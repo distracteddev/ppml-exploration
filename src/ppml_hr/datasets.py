@@ -281,7 +281,26 @@ def load_stanford(root: Path) -> list[UserData]:
         by_user[r["user"]][date.fromisoformat(r["date"])] = {
             c: v for c in _STANFORD_COLUMNS if (v := _float(r[c])) is not None
         }
+    for days in by_user.values():
+        _drop_impossible_nights(days)
     return [_to_user(uid, by_user[pid]) for uid, pid in enumerate(sorted(by_user))]
+
+
+_SLEEP_COLUMNS = ("sleep_hours", "sleep_efficiency", "deep_sleep_min", "rem_sleep_min")
+
+
+def _drop_impossible_nights(days: dict[date, dict[str, float]]) -> None:
+    """Blank values that cannot be real. Done at load time, so caches fetched
+    earlier are cleaned too.
+
+    Two participants' sleep files (A3OU183, AS2MVDL) stamp every interval with
+    one date, stacking months of nights onto a day or two (up to 691 h).
+    """
+    for row in days.values():
+        in_bed = row.get("sleep_hours", 0.0) / row.get("sleep_efficiency", 1.0)
+        if in_bed > 24:
+            for c in _SLEEP_COLUMNS:
+                row.pop(c, None)
 
 
 def _stanford_members(z: zipfile.ZipFile) -> dict[str, dict[str, list[str]]]:

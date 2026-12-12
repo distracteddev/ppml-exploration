@@ -341,3 +341,32 @@ def test_fetch_stanford_rejects_a_download_with_the_wrong_checksum(tmp_path):
         fetch_stanford(cache, download=lambda url, dest: dest.write_bytes(blob), md5="0" * 32)
 
     assert not any(cache.iterdir())
+
+
+def _write_stanford_daily(root: Path, rows: list[dict]) -> Path:
+    cols = ["user", "date", "rhr", "steps", "sleep_hours", "sleep_efficiency", "deep_sleep_min", "rem_sleep_min"]
+    root.mkdir(parents=True, exist_ok=True)
+    with open(root / "stanford_daily.csv", "w", newline="") as f:
+        w = csv.DictWriter(f, cols)
+        w.writeheader()
+        w.writerows({c: r.get(c, "") for c in cols} for r in rows)
+    return root
+
+
+def test_stanford_drops_nights_longer_than_a_day(tmp_path):
+    # Two participants' sleep files stamp every interval with the same date, which
+    # stacks months of nights onto one (up to 691 h); no real night exceeds 24 h.
+    rows = [
+        {"user": "AAA", "date": "2024-01-01", "rhr": 60, "sleep_hours": 7.0, "sleep_efficiency": 0.9,
+         "deep_sleep_min": 60, "rem_sleep_min": 90},
+        {"user": "AAA", "date": "2024-01-02", "rhr": 61, "sleep_hours": 23.0, "sleep_efficiency": 0.9,
+         "deep_sleep_min": 200, "rem_sleep_min": 300},  # 25.6 h in bed
+    ]
+
+    [user] = load_stanford(_write_stanford_daily(tmp_path, rows))
+    s = user.signals
+
+    np.testing.assert_array_equal(s["sleep_hours"], [7.0, np.nan])
+    for k in ("sleep_efficiency", "deep_sleep_min", "rem_sleep_min"):
+        assert np.isnan(s[k][1]) and not np.isnan(s[k][0])
+    np.testing.assert_array_equal(s["rhr"], [60, 61])  # the rest of that day stays
