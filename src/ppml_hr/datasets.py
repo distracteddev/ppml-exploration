@@ -7,6 +7,7 @@ cache; nothing here is committed to the repository.
 
 from __future__ import annotations
 
+import csv
 import json
 import sys
 import urllib.request
@@ -27,9 +28,7 @@ from .data import SIGNALS, UserData
 PMDATA_REVISION = "2c97bcd6713edd075e1d88fa8401ca0b881c9464"
 _PMDATA_URL = "https://huggingface.co/datasets/aai530-group6/pmdata/resolve/{rev}/{path}"
 _PMDATA_PARTICIPANTS = [f"p{i:02d}" for i in range(1, 17)]
-_PMDATA_FILES = ["resting_heart_rate.json", "sleep.json", "steps.json", "very_active_minutes.json"]
-# Files the dataset itself lacks at PMDATA_REVISION (the mirror returns 404).
-_PMDATA_ABSENT = {("p12", "resting_heart_rate.json"), ("p13", "resting_heart_rate.json")}
+_PMDATA_FILES = ["sleep_score.csv", "sleep.json", "steps.json", "very_active_minutes.json"]
 
 Downloader = Callable[[str, Path], None]
 
@@ -45,7 +44,7 @@ def fetch_pmdata(cache: Path, *, download: Downloader = _urlretrieve) -> Path:
     for pid in _PMDATA_PARTICIPANTS:
         for name in _PMDATA_FILES:
             dest = Path(cache) / pid / "fitbit" / name
-            if dest.exists() or (pid, name) in _PMDATA_ABSENT:
+            if dest.exists():
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             download(_PMDATA_URL.format(rev=PMDATA_REVISION, path=f"{pid}/fitbit/{name}"), dest)
@@ -58,24 +57,27 @@ def load_pmdata(root: Path) -> list[UserData]:
     Day ``d`` follows the synthetic convention: overnight metrics come from
     the main sleep that ended on the morning of ``d`` (Fitbit's
     ``dateOfSleep``), daytime metrics from day ``d`` itself.
+
+    RHR is the night's value from ``sleep_score.csv``, not Fitbit's daily
+    ``resting_heart_rate.json``: the daily figure is a smoothed estimate that
+    barely moves from one day to the next, while the task (and the synthetic
+    generator) is about tonight's RHR. The nightly value is in whole bpm.
     """
     users = []
     for uid, pdir in enumerate(sorted(p for p in Path(root).iterdir() if (p / "fitbit").is_dir())):
         days: dict[date, dict[str, float]] = defaultdict(dict)
         f = pdir / "fitbit"
 
-        for rec in _read_json(f / "resting_heart_rate.json"):
-            bpm = float(rec["value"]["value"])
-            # Fitbit reports 0 when it could not estimate RHR (too little wear).
-            days[_day(rec["dateTime"])]["rhr"] = bpm if bpm > 0 else np.nan
-
         # Fitbit sometimes splits one night into several main-sleep logs; add
         # them up. Naps are not the night's sleep. "classic" logs (short or
         # interrupted sleep) carry no stage breakdown, so that night has none.
         nights: dict[date, list[dict]] = defaultdict(list)
+        night_of_log: dict[int, date] = {}
         for log in _read_json(f / "sleep.json"):
             if log["mainSleep"]:
-                nights[date.fromisoformat(log["dateOfSleep"])].append(log)
+                d = date.fromisoformat(log["dateOfSleep"])
+                nights[d].append(log)
+                night_of_log[log["logId"]] = d
         for d, logs in nights.items():
             asleep = sum(log["minutesAsleep"] for log in logs)
             row = days[d]
@@ -86,6 +88,13 @@ def load_pmdata(root: Path) -> list[UserData]:
                 row[f"{stage}_sleep_min"] = (
                     float(sum(log["levels"]["summary"][stage]["minutes"] for log in logs)) if staged else np.nan
                 )
+
+        # A score names its sleep log, which dates it exactly. A score whose
+        # log is not in sleep.json cannot be dated reliably and is dropped.
+        for row in _read_csv(f / "sleep_score.csv"):
+            d = night_of_log.get(int(row["sleep_log_entry_id"]))
+            if d is not None:
+                days[d]["rhr"] = float(row["resting_heart_rate"])
 
         steps: dict[date, int] = defaultdict(int)
         for rec in _read_json(f / "steps.json"):
@@ -121,6 +130,14 @@ def _read_json(path: Path) -> list:
         return []
     with open(path) as fh:
         return json.load(fh)
+
+
+def _read_csv(path: Path) -> list[dict[str, str]]:
+    """Rows of ``path``; none if the participant has no such file."""
+    if not path.exists():
+        return []
+    with open(path, newline="") as fh:
+        return list(csv.DictReader(fh))
 
 
 def main(argv: list[str] | None = None) -> None:

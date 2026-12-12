@@ -20,10 +20,10 @@ def _write_as_pmdata(root: Path, n_users: int, n_days: int) -> None:
         s = u.signals
         days = [(start + timedelta(t)).isoformat() for t in range(n_days)]
         ok = [t for t in range(n_days) if not np.isnan(s["rhr"][t])]
-        (d / "resting_heart_rate.json").write_text(json.dumps([
-            {"dateTime": f"{days[t]} 00:00:00", "value": {"value": s["rhr"][t]}} for t in ok]))
+        (d / "sleep_score.csv").write_text("sleep_log_entry_id,resting_heart_rate\n" + "".join(
+            f"{t},{s['rhr'][t]}\n" for t in ok))
         (d / "sleep.json").write_text(json.dumps([{
-            "dateOfSleep": days[t], "mainSleep": True, "type": "stages",
+            "logId": t, "dateOfSleep": days[t], "mainSleep": True, "type": "stages",
             "minutesAsleep": 60 * s["sleep_hours"][t], "timeInBed": 60 * s["sleep_hours"][t] / s["sleep_efficiency"][t],
             "levels": {"summary": {"deep": {"minutes": s["deep_sleep_min"][t]}, "rem": {"minutes": s["rem_sleep_min"][t]}}},
         } for t in ok]))
