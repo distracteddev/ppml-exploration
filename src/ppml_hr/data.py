@@ -62,15 +62,39 @@ class UserData:
         return len(self.signals["rhr"])
 
 
+@dataclass(frozen=True)
+class GeneratorSettings:
+    """The generator's tunable constants: the ones real data can calibrate.
+
+    Defaults are the original hand-set values. A range ``(low, high)`` is drawn
+    uniformly per person, so people differ as they do in federated settings.
+    """
+
+    rhr_mean: float = 60.0  # bpm, population mean of personal RHR baselines
+    rhr_sd: float = 7.0  # bpm, spread of personal baselines
+    ar_coef: tuple[float, float] = (0.4, 0.75)  # how much of today's RHR wobble carries into tomorrow
+    ar_sd: tuple[float, float] = (0.7, 1.6)  # bpm, size of each day's new RHR wobble
+    sleep_need_mean: float = 7.6  # h
+    sleep_need_sd: float = 0.45  # h, across people
+    sleep_shortfall_mean: float = 0.4  # h, how far habitual sleep falls short of need
+    sleep_shortfall_sd: float = 0.4  # h
+    sleep_night_sd: float = 0.75  # h, night-to-night variation
+    steps_median: float = 8000.0  # typical person's daily steps
+    steps_person_sd: float = 0.35  # log-scale spread of typical steps across people
+    steps_day_sd: float = 0.35  # log-scale day-to-day variation
+    missing_rate: float = 0.05  # fraction of days with no record at all
+
+
 def generate_population(
-    n_users: int, n_days: int = 240, seed: int = 0, missing_rate: float = 0.05
+    n_users: int, n_days: int = 240, seed: int = 0, settings: GeneratorSettings = GeneratorSettings()
 ) -> list[UserData]:
     """Generate ``n_users`` users with ``n_days`` days each (vectorised over users)."""
+    st = settings
     rng = np.random.default_rng(seed)
     U, D = n_users, n_days
 
     # --- Per-user traits -------------------------------------------------
-    base_rhr = np.clip(rng.normal(60, 7, U), 42, 85)
+    base_rhr = np.clip(rng.normal(st.rhr_mean, st.rhr_sd, U), 42, 85)
     base_hrv = np.clip(rng.normal(100 - 0.85 * base_rhr, 9), 15, 130)
     base_resp = rng.normal(14.5, 1.0, U)
     fitness_drift = rng.normal(0, 2.5, U)  # bpm change over the whole period
@@ -78,12 +102,12 @@ def generate_population(
     sens_load = rng.uniform(0.01, 0.05, U)  # bpm per vigorous minute
     sens_sleep = rng.uniform(0.6, 2.0, U)  # bpm per hour of mean sleep debt
     alcohol_rate = rng.beta(1.2, 6.0, U)
-    activity = rng.lognormal(np.log(8000), 0.35, U)
+    activity = rng.lognormal(np.log(st.steps_median), st.steps_person_sd, U)
     workout_rate = rng.uniform(0.05, 0.6, U)
-    sleep_need = rng.normal(7.6, 0.45, U)
-    sleep_habit = sleep_need - np.abs(rng.normal(0.4, 0.4, U))  # most under-sleep
-    ar_coef = rng.uniform(0.4, 0.75, U)
-    ar_sd = rng.uniform(0.7, 1.6, U)
+    sleep_need = rng.normal(st.sleep_need_mean, st.sleep_need_sd, U)
+    sleep_habit = sleep_need - np.abs(rng.normal(st.sleep_shortfall_mean, st.sleep_shortfall_sd, U))  # most under-sleep
+    ar_coef = rng.uniform(*st.ar_coef, U)
+    ar_sd = rng.uniform(*st.ar_sd, U)
     start_weekday = rng.integers(0, 7, U)
 
     # --- Per-day arrays ---------------------------------------------------
@@ -115,7 +139,7 @@ def generate_population(
         # ---- Overnight metrics for the night ending on the morning of day t.
         sleep = (
             sleep_habit
-            + rng.normal(0, 0.75, U)
+            + rng.normal(0, st.sleep_night_sd, U)
             + 0.5 * weekend_day
             - 0.45 * prev_alcohol
             + 0.3 * ill
@@ -144,7 +168,7 @@ def generate_population(
         rem = sleep * 60 * np.clip(rng.normal(0.22, 0.03, U), 0.08, 0.35) * (1 - 0.25 * prev_alcohol)
 
         # ---- Daytime behaviour on day t (affects the coming night).
-        steps = activity * rng.lognormal(0, 0.35, U) * np.where(ill, 0.6, 1.0) * np.where(weekend_day, 1.1, 1.0)
+        steps = activity * rng.lognormal(0, st.steps_day_sd, U) * np.where(ill, 0.6, 1.0) * np.where(weekend_day, 1.1, 1.0)
         works_out = rng.random(U) < workout_rate * np.where(ill, 0.2, 1.0)
         hi = works_out * rng.gamma(2.0, 15.0, U)
         kcal = np.clip(0.035 * steps + 9.0 * hi + rng.normal(0, 60, U), 0, None)
@@ -163,7 +187,7 @@ def generate_population(
         illness_left = np.maximum(illness_left - 1, 0)
 
     # Missing days: the whole record is absent.
-    missing = rng.random((U, D)) < missing_rate
+    missing = rng.random((U, D)) < st.missing_rate
     for name in SIGNALS:
         out[name][missing] = np.nan
 
