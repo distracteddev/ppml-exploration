@@ -27,3 +27,12 @@ def test_settings_change_what_is_generated():
     users = generate_population(50, n_days=200, seed=1, settings=GeneratorSettings(missing_rate=0.5))
     missing = np.mean([np.isnan(u.signals["rhr"]).mean() for u in users])
     assert abs(missing - 0.5) < 0.02
+
+
+def test_signals_a_dataset_lacks_are_left_empty():
+    plain = generate_population(5, n_days=60, seed=2)
+    masked = generate_population(5, n_days=60, seed=2, settings=GeneratorSettings(absent_signals=("hrv", "alcohol")))
+
+    for p, m in zip(plain, masked):
+        assert np.isnan(m.signals["hrv"]).all() and np.isnan(m.signals["alcohol"]).all()
+        np.testing.assert_array_equal(m.signals["rhr"], p.signals["rhr"])  # everything else unchanged

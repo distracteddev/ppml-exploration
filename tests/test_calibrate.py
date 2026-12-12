@@ -1,9 +1,11 @@
 """Calibration recovers the settings that generated a population."""
 
+import json
+
 import numpy as np
 import pytest
 
-from ppml_hr.calibrate import calibrate
+from ppml_hr.calibrate import calibrate, load_preset, save_preset
 from ppml_hr.data import GeneratorSettings, generate_population
 
 
@@ -46,3 +48,37 @@ def test_calibration_reports_statistics_it_cannot_match():
 
     assert "rhr_autocorr" in result.unmatched
     assert "sleep_level_median" not in result.unmatched
+
+
+def test_calibration_records_the_signals_a_dataset_lacks():
+    observed = generate_population(60, n_days=100, seed=4)
+    for u in observed:
+        u.signals["spo2"][:] = np.nan
+
+    assert calibrate(observed).settings.absent_signals == ("spo2",)
+
+
+def test_a_saved_preset_loads_back_as_the_same_settings(tmp_path):
+    observed = generate_population(60, n_days=100, seed=6)
+    for u in observed:
+        u.signals["alcohol"][:] = np.nan
+    result = calibrate(observed)
+    path = tmp_path / "demo.json"
+
+    save_preset(result, path, source="Demo et al. (2026)", n_users=len(observed))
+
+    assert load_preset(path) == result.settings
+    saved = json.loads(path.read_text())
+    assert saved["source"] == "Demo et al. (2026)" and saved["users"] == 60
+    assert saved["settings"]["absent_signals"] == ["alcohol"]
+
+
+@pytest.mark.parametrize("name", ["pmdata", "lifesnaps", "stanford"])
+def test_each_dataset_has_a_committed_preset_that_generates(name):
+    from ppml_hr.calibrate import PRESETS_DIR
+
+    settings = load_preset(PRESETS_DIR / f"{name}.json")
+    users = generate_population(3, n_days=40, seed=0, settings=settings)
+
+    for signal in settings.absent_signals:
+        assert all(np.isnan(u.signals[signal]).all() for u in users)

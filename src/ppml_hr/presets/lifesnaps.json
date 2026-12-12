@@ -1,0 +1,97 @@
+{
+  "source": "Yfantidou et al., LifeSnaps, Scientific Data 9:663, 2022 (CC BY 4.0)",
+  "users": 43,
+  "settings": {
+    "rhr_mean": 61.90776516383042,
+    "rhr_sd": 6.357682802413368,
+    "ar_coef": [
+      0.1440030906844974,
+      0.49400309068449727
+    ],
+    "ar_sd": [
+      2.419507564965895,
+      5.530303005636332
+    ],
+    "sleep_need_mean": 6.953125588378114,
+    "sleep_need_sd": 0.6911804519317224,
+    "sleep_shortfall_mean": 0.4,
+    "sleep_shortfall_sd": 0.4,
+    "sleep_night_sd": 1.387674888081724,
+    "steps_median": 6970.468489076564,
+    "steps_person_sd": 0.4092173913364363,
+    "steps_day_sd": 0.7026070093875225,
+    "missing_rate": 0.45011847095614077,
+    "effect_scale": 1.0986509350698395,
+    "absent_signals": [
+      "deep_sleep_min",
+      "rem_sleep_min",
+      "active_kcal",
+      "alcohol"
+    ]
+  },
+  "fitted": [
+    "rhr_mean",
+    "rhr_sd",
+    "ar_coef",
+    "ar_sd",
+    "sleep_need_mean",
+    "sleep_need_sd",
+    "sleep_night_sd",
+    "steps_median",
+    "steps_person_sd",
+    "steps_day_sd",
+    "missing_rate",
+    "effect_scale"
+  ],
+  "unmatched": [],
+  "statistics": {
+    "rhr_level_median": {
+      "real": 63.56924962962963,
+      "synthetic": 63.56929785858264
+    },
+    "rhr_level_sd": {
+      "real": 6.713676057822418,
+      "synthetic": 6.713719653206886
+    },
+    "rhr_autocorr": {
+      "real": 0.29557179354043506,
+      "synthetic": 0.29557063751701657
+    },
+    "rhr_change_sd": {
+      "real": 5.2468721225486625,
+      "synthetic": 5.246874973623065
+    },
+    "rhr_sleep_debt_slope": {
+      "real": 0.5862342617040955,
+      "synthetic": 0.586244840470167
+    },
+    "sleep_level_median": {
+      "real": 6.546590909090909,
+      "synthetic": 6.54661906895721
+    },
+    "sleep_level_sd": {
+      "real": 0.7408842151005379,
+      "synthetic": 0.7409089450780991
+    },
+    "sleep_night_sd": {
+      "real": 1.3702965922228159,
+      "synthetic": 1.3702965922228163
+    },
+    "steps_level": {
+      "real": 6996.2443644908335,
+      "synthetic": 6996.369345989227
+    },
+    "steps_person_sd": {
+      "real": 0.4193452044020873,
+      "synthetic": 0.41948405128743854
+    },
+    "steps_day_sd": {
+      "real": 0.7032399163404891,
+      "synthetic": 0.7032399163404891
+    },
+    "missing_rate": {
+      "real": 0.44917285478027463,
+      "synthetic": 0.44916666666666666
+    }
+  }
+}

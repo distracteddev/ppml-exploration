@@ -360,6 +360,14 @@ def _add_stanford_sleep(days: dict[date, dict[str, float]], rows: Iterator[list[
         row["rem_sleep_min"] = sec["rem"] / 60 if staged else np.nan
 
 
+# Credit for each dataset, carried into the presets fitted to it.
+SOURCES: dict[str, str] = {
+    "pmdata": "Thambawita et al., PMData: a sports logging dataset, MMSys 2020 (CC BY-NC 4.0)",
+    "lifesnaps": "Yfantidou et al., LifeSnaps, Scientific Data 9:663, 2022 (CC BY 4.0)",
+    "stanford": "Mishra et al., Pre-symptomatic detection of COVID-19 from smartwatch data, "
+    "Nature Biomedical Engineering 4:1208, 2020 (no licence stated)",
+}
+
 # name -> (fetch into a cache directory, load from it)
 DATASETS: dict[str, tuple[Callable[[Path], Path], Callable[[Path], list[UserData]]]] = {
     "pmdata": (fetch_pmdata, load_pmdata),

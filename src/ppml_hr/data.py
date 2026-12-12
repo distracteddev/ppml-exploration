@@ -86,6 +86,9 @@ class GeneratorSettings:
     # Scales every behavioural effect on RHR together (alcohol, training load,
     # sleep debt, illness); 1 keeps the literature-based sizes below.
     effect_scale: float = 1.0
+    # Signals the device being imitated does not record: left all-NaN, as a real
+    # dataset's loader leaves them, so synthetic and real users look alike.
+    absent_signals: tuple[str, ...] = ()
 
 
 def generate_population(
@@ -193,6 +196,8 @@ def generate_population(
     missing = rng.random((U, D)) < st.missing_rate
     for name in SIGNALS:
         out[name][missing] = np.nan
+    for name in st.absent_signals:
+        out[name][:] = np.nan
 
     return [
         UserData(user_id=u, signals={k: out[k][u].copy() for k in SIGNALS}, start_weekday=int(start_weekday[u]))

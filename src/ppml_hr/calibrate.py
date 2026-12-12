@@ -13,12 +13,15 @@ Settings whose statistic the dataset cannot supply keep their defaults.
 from __future__ import annotations
 
 import dataclasses
+import json
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
-from .data import GeneratorSettings, UserData, generate_population
+from .data import SIGNALS, GeneratorSettings, UserData, generate_population
 
 MIN_VALUES = 30  # a user contributes to a statistic only with this many values
 _SIM_USERS = 300
@@ -148,7 +151,8 @@ def calibrate(users: list[UserData], start: GeneratorSettings = GeneratorSetting
     n_days = int(np.median(spans)) if spans else 150
     fitted = tuple(name for name, (stat, _) in _UPDATES.items() if stat in targets)
 
-    settings = start
+    absent = tuple(k for k in SIGNALS if not any(np.isfinite(u.signals[k]).any() for u in users))
+    settings = dataclasses.replace(start, absent_signals=absent)
     for _ in range(_ITERATIONS):
         # The same seed every time (common random numbers), so the statistics
         # move only because the settings did.
@@ -161,3 +165,49 @@ def calibrate(users: list[UserData], start: GeneratorSettings = GeneratorSetting
 
     achieved = statistics(generate_population(_SIM_USERS, n_days, seed=seed, settings=settings))
     return Calibration(settings, targets, achieved, fitted)
+
+
+PRESETS_DIR = Path(__file__).parent / "presets"
+
+
+def save_preset(result: Calibration, path: Path, *, source: str, n_users: int) -> None:
+    """Write a calibration as a preset: the settings plus what they were fitted to."""
+    doc = {
+        "source": source,
+        "users": n_users,
+        "settings": dataclasses.asdict(result.settings),
+        "fitted": list(result.fitted),
+        "unmatched": list(result.unmatched),
+        "statistics": {k: {"real": result.targets[k], "synthetic": result.achieved[k]} for k in result.targets},
+    }
+    Path(path).write_text(json.dumps(doc, indent=2) + "\n")
+
+
+def load_preset(path: Path) -> GeneratorSettings:
+    raw = json.loads(Path(path).read_text())["settings"]
+    tuples = {f.name for f in dataclasses.fields(GeneratorSettings) if str(f.type).startswith("tuple")}
+    return GeneratorSettings(**{k: tuple(v) if k in tuples else v for k, v in raw.items()})
+
+
+def main(argv: list[str] | None = None) -> None:
+    """``python -m ppml_hr.calibrate <dataset> [data_dir]``: fit and save that dataset's preset."""
+    from .datasets import DATASETS, SOURCES
+
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) not in (1, 2) or args[0] not in DATASETS:
+        sys.exit(f"usage: python -m ppml_hr.calibrate {{{','.join(DATASETS)}}} [data_dir]")
+    name = args[0]
+    users = DATASETS[name][1](Path(args[1]) if len(args) == 2 else Path("data") / name)
+    users = [u for u in users if np.isfinite(u.signals["rhr"]).any()]
+    result = calibrate(users)
+    PRESETS_DIR.mkdir(exist_ok=True)
+    path = PRESETS_DIR / f"{name}.json"
+    save_preset(result, path, source=SOURCES[name], n_users=len(users))
+    print(f"wrote {path} from {len(users)} users")
+    for k in result.targets:
+        flag = "  <- not matched" if k in result.unmatched else ""
+        print(f"  {k:22s} real {result.targets[k]:10.3f}  synthetic {result.achieved[k]:10.3f}{flag}")
+
+
+if __name__ == "__main__":
+    main()
