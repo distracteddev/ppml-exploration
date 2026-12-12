@@ -47,3 +47,31 @@ def test_cli_trains_on_pmdata_files_and_beats_the_naive_predictor(tmp_path, caps
     final = float(re.search(r"Final federated model: MAE ([\d.]+)", out).group(1))
     baseline = float(re.search(r"tomorrow = my 28-day mean\s+([\d.]+)", out).group(1))
     assert final < baseline
+
+
+def _write_as_lifesnaps(root: Path, n_users: int, n_days: int) -> None:
+    start = date(2021, 5, 24)
+    cols = ["id", "date", "nremhr", "rmssd", "minutesAsleep", "sleep_duration", "full_sleep_breathing_rate",
+            "nightly_temperature", "spo2", "steps", "very_active_minutes"]
+    lines = [",".join(cols)]
+    for u in generate_population(n_users, n_days, seed=2):
+        s = u.signals
+        for t in range(n_days):
+            if np.isnan(s["rhr"][t]):
+                continue
+            minutes = 60 * s["sleep_hours"][t]
+            lines.append(",".join(str(v) for v in [
+                f"user{u.user_id}", (start + timedelta(t)).isoformat(), s["rhr"][t], s["hrv"][t], minutes,
+                minutes / s["sleep_efficiency"][t] * 60_000, s["resp_rate"][t], 34 + s["skin_temp_dev"][t],
+                s["spo2"][t], s["steps"][t], s["hi_intensity_min"][t]]))
+    (root / "daily_fitbit_sema_df_unprocessed.csv").write_text("\n".join(lines) + "\n")
+
+
+def test_cli_trains_on_lifesnaps_file(tmp_path, capsys):
+    _write_as_lifesnaps(tmp_path, n_users=10, n_days=60)
+
+    main(["--dataset", "lifesnaps", "--data-dir", str(tmp_path), "--rounds", "15", "--eval-every", "15"])
+
+    out = capsys.readouterr().out
+    assert "Loaded lifesnaps: 10 users" in out
+    assert "Final federated model" in out

@@ -8,9 +8,12 @@ cache; nothing here is committed to the repository.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
+import shutil
 import sys
 import urllib.request
+import zipfile
 from collections import defaultdict
 from collections.abc import Callable
 from datetime import date
@@ -110,6 +113,98 @@ def load_pmdata(root: Path) -> list[UserData]:
     return users
 
 
+_LIFESNAPS_CSV = "daily_fitbit_sema_df_unprocessed.csv"
+# LifeSnaps v4 on Zenodo, CC BY 4.0. The zip is 615 MB, almost all of it a
+# MongoDB dump; the loader needs only the 2 MB daily CSV inside it.
+_LIFESNAPS_URL = "https://zenodo.org/api/records/7229547/files/rais_anonymized.zip/content"
+LIFESNAPS_MD5 = "726afe263ab4b900a721eac19b2ca13a"  # as published by Zenodo
+_LIFESNAPS_MEMBER = f"rais_anonymized/csv_rais_anonymized/{_LIFESNAPS_CSV}"
+
+
+def fetch_lifesnaps(cache: Path, *, download: Downloader = _urlretrieve, md5: str = LIFESNAPS_MD5) -> Path:
+    """Download LifeSnaps, check it against Zenodo's checksum, and keep only the daily CSV."""
+    cache = Path(cache)
+    if (cache / _LIFESNAPS_CSV).exists():
+        return cache
+    cache.mkdir(parents=True, exist_ok=True)
+    zpath = cache / "rais_anonymized.zip"
+    try:
+        download(_LIFESNAPS_URL, zpath)
+        if _md5(zpath) != md5:
+            raise ValueError(f"LifeSnaps download does not match its published checksum {md5}")
+        with zipfile.ZipFile(zpath) as z, z.open(_LIFESNAPS_MEMBER) as src, open(cache / _LIFESNAPS_CSV, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+    finally:
+        zpath.unlink(missing_ok=True)
+    return cache
+
+
+def _md5(path: Path) -> str:
+    h = hashlib.md5()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+# LifeSnaps column -> our signal. Sleep stages are given only as unexplained
+# ratios and calories as total (not active) energy, so neither is mapped.
+_LIFESNAPS_SIGNALS = {
+    "rmssd": "hrv",
+    "full_sleep_breathing_rate": "resp_rate",
+    "spo2": "spo2",
+    "steps": "steps",
+    "very_active_minutes": "hi_intensity_min",
+}
+# Nightly readings Fitbit writes as 0 when it has none; 0 is not a possible value.
+_LIFESNAPS_ZERO_IS_MISSING = {"rhr", "hrv", "resp_rate"}
+
+
+def load_lifesnaps(root: Path) -> list[UserData]:
+    """Load LifeSnaps (Yfantidou et al., 2022; Fitbit Sense) from its daily CSV in ``root``.
+
+    RHR is ``nremhr``, the night's average heart rate in non-REM sleep. Like
+    PMData, LifeSnaps' ``resting_hr`` is Fitbit's smoothed daily estimate;
+    ``nremhr`` is the nightly reading. It runs a few bpm below RHR, which does
+    not matter because the model predicts deviations from a personal baseline.
+    """
+    by_user: dict[str, dict[date, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+    for r in _read_csv(Path(root) / _LIFESNAPS_CSV):
+        row = by_user[r["id"]][date.fromisoformat(r["date"])]
+        for col, signal in [("nremhr", "rhr"), *_LIFESNAPS_SIGNALS.items()]:
+            v = _float(r[col])
+            if v is not None and not (v == 0 and signal in _LIFESNAPS_ZERO_IS_MISSING):
+                row[signal] = v
+        asleep, in_bed_ms = _float(r["minutesAsleep"]), _float(r["sleep_duration"])
+        if asleep is not None and in_bed_ms:
+            row["sleep_hours"] = asleep / 60
+            row["sleep_efficiency"] = asleep / (in_bed_ms / 60_000)
+        if (temp := _float(r["nightly_temperature"])) is not None:
+            row["skin_temp_dev"] = temp  # absolute for now; made relative below
+    users = [_to_user(uid, by_user[pid]) for uid, pid in enumerate(sorted(by_user))]
+    for u in users:
+        u.signals["skin_temp_dev"] = _deviation_from_past(u.signals["skin_temp_dev"])
+    return users
+
+
+def _deviation_from_past(x: np.ndarray, window: int = 28, min_nights: int = 7) -> np.ndarray:
+    """``x`` minus the mean of up to ``window`` earlier nights.
+
+    Fitbit reports absolute wrist temperature, while the signal is a deviation
+    from the user's own baseline. Only earlier nights form that baseline, so
+    no value depends on the future.
+    """
+    dev = np.full_like(x, np.nan)
+    for t in range(len(x)):
+        past = x[max(0, t - window) : t]
+        if np.isfinite(past).sum() >= min_nights:
+            dev[t] = x[t] - np.nanmean(past)
+    return dev
+
+
+def _float(text: str) -> float | None:
+    """A CSV cell as a number; None when it is empty."""
+    return float(text) if text not in ("", "nan") else None
+
+
 def _to_user(user_id: int, days: dict[date, dict[str, float]]) -> UserData:
     first, last = min(days), max(days)
     n = (last - first).days + 1
@@ -140,14 +235,21 @@ def _read_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(fh))
 
 
+# name -> (fetch into a cache directory, load from it)
+DATASETS: dict[str, tuple[Callable[[Path], Path], Callable[[Path], list[UserData]]]] = {
+    "pmdata": (fetch_pmdata, load_pmdata),
+    "lifesnaps": (fetch_lifesnaps, load_lifesnaps),
+}
+
+
 def main(argv: list[str] | None = None) -> None:
-    """``python -m ppml_hr.datasets fetch pmdata [cache_dir]``"""
+    """``python -m ppml_hr.datasets fetch <dataset> [cache_dir]``"""
     args = sys.argv[1:] if argv is None else argv
-    if len(args) not in (2, 3) or args[:2] != ["fetch", "pmdata"]:
-        sys.exit("usage: python -m ppml_hr.datasets fetch pmdata [cache_dir]")
-    cache = Path(args[2]) if len(args) == 3 else Path("data/pmdata")
-    users = load_pmdata(fetch_pmdata(cache))
-    for u in users:
+    if len(args) not in (2, 3) or args[0] != "fetch" or args[1] not in DATASETS:
+        sys.exit(f"usage: python -m ppml_hr.datasets fetch {{{','.join(DATASETS)}}} [cache_dir]")
+    fetch, load = DATASETS[args[1]]
+    cache = Path(args[2]) if len(args) == 3 else Path("data") / args[1]
+    for u in load(fetch(cache)):
         n_rhr = int(np.sum(~np.isnan(u.signals["rhr"])))
         print(f"user {u.user_id:2d}: {u.n_days:3d} days, {n_rhr:3d} with RHR")
 

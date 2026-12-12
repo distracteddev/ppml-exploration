@@ -4,8 +4,8 @@
     ppml-hr --noise 1             # add user-level differential privacy on top
     ppml-hr --compare             # also train a centralised, non-private model for reference
     ppml-hr --show-transcript     # print what the server operator actually saw
-    ppml-hr --dataset pmdata      # train and evaluate on real users (fetch first:
-                                  #   python -m ppml_hr.datasets fetch pmdata)
+    ppml-hr --dataset pmdata      # train and evaluate on real users, also lifesnaps
+                                  #   (fetch first: python -m ppml_hr.datasets fetch pmdata)
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import numpy as np
 from . import model
 from .client import Device
 from .data import UserData, generate_population
-from .datasets import load_pmdata
+from .datasets import DATASETS
 from .features import to_bpm
 from .secagg import KeyAdvert, UnmaskResponse
 from .server import Coordinator, FedConfig
@@ -80,7 +80,8 @@ def _load_users(a: argparse.Namespace) -> list[UserData]:
     if not root.is_dir():
         raise SystemExit(f"{root} not found; fetch it first: python -m ppml_hr.datasets fetch {a.dataset}")
     # A user with no RHR at all can neither train nor be scored on next-day RHR.
-    users = [u for u in load_pmdata(root) if np.isfinite(u.signals["rhr"]).any()]
+    _, load = DATASETS[a.dataset]
+    users = [u for u in load(root) if np.isfinite(u.signals["rhr"]).any()]
     n_days = sum(int(np.isfinite(u.signals["rhr"]).sum()) for u in users)
     print(f"Loaded {a.dataset}: {len(users)} users with RHR, {n_days} days in all; each device builds its own features...")
     return users
@@ -101,7 +102,7 @@ def _fill_population_defaults(a: argparse.Namespace, n_users: int) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dataset", choices=("synthetic", "pmdata"), default="synthetic")
+    ap.add_argument("--dataset", choices=("synthetic", *DATASETS), default="synthetic")
     ap.add_argument("--data-dir", type=Path, help="where the dataset was fetched (default: data/<dataset>)")
     ap.add_argument("--users", type=int, default=500, help="synthetic only")
     ap.add_argument("--days", type=int, default=240, help="synthetic only")
