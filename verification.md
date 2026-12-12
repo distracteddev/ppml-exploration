@@ -18,6 +18,7 @@ python3 -m venv .venv
 .venv/bin/pytest -m slow                # default-size learning verification, ~45s
 .venv/bin/pytest tests/test_verification.py   # just the ground-truth checks (fast ones)
 .venv/bin/ppml-hr --compare --verify    # full run with the verification report, ~1 min
+.venv/bin/ppml-hr --tradeoff            # every DP setting on 5 seeds, ~5 min on 12 cores
 ```
 
 `pyproject.toml` sets `addopts = "-m 'not slow'"`, so a plain `pytest` never trains at full size.
@@ -138,6 +139,25 @@ fail.
 `ppml-hr --verify` prints each predictor's MAE as a multiple of the noise floor, then each learned
 effect next to the built-in one. Add `--compare` to include the centralised model.
 `test_cli_verify_prints_floor_and_effects` checks that the report runs.
+
+### The trade-off sweep
+
+`ppml-hr --tradeoff` scores every DP setting the same way, on 5 seeds of a 1000-user population, so
+the choice between settings rests on more than one run and shows whether settings differ by more than
+the seed-to-seed spread (results in the README). It reports and never fails. `tests/test_tradeoff.py` checks its structure on a tiny population:
+
+| Check | What it shows |
+|---|---|
+| `test_only_dp_settings_report_a_finite_epsilon` | No-DP rows claim no ε; DP rows report both |
+| `test_more_noise_buys_a_smaller_epsilon` | Both epsilons are smaller for the σ = 2 grid setting than for σ = 1 (σ and schedule change together) |
+| `test_every_setting_is_trained_on_every_seed` | Each row covers seeds 0..N-1 |
+| `test_a_no_dp_run_is_exactly_the_plain_training_run_for_that_seed` | A sweep run is the run `ppml-hr --seed k` would do |
+| `test_a_run_is_scored_against_the_noise_floor_and_the_built_in_effects` | Floor ratio and effects match `verify.py` on that run |
+| `test_cli_tradeoff_*` | One row per setting; `--verify`, `--compare` and `--show-transcript` are refused; bad `--sigmas` fail before training |
+
+The tiny population damps the server step (18 devices per round cannot absorb σ = 2 noise at the
+default step), so these tests say nothing about accuracy; the measured table does. `--noise`, `--seed`,
+`--rounds`, `--max-rounds-per-device` and `--eval-every` are ignored with `--tradeoff`, as its help says.
 
 ## Known gaps
 
