@@ -281,7 +281,35 @@ def load_stanford(root: Path) -> list[UserData]:
         by_user[r["user"]][date.fromisoformat(r["date"])] = {
             c: v for c in _STANFORD_COLUMNS if (v := _float(r[c])) is not None
         }
+    for days in by_user.values():
+        _drop_impossible_nights(days)
     return [_to_user(uid, by_user[pid]) for uid, pid in enumerate(sorted(by_user))]
+
+
+_SLEEP_COLUMNS = ("sleep_hours", "sleep_efficiency", "deep_sleep_min", "rem_sleep_min")
+_MAX_RHR_ABOVE_MEDIAN = 50.0  # bpm; a night's RHR further above its owner's median is not at rest
+
+
+def _drop_impossible_nights(days: dict[date, dict[str, float]]) -> None:
+    """Blank values that cannot be real. Done at load time, so caches fetched
+    earlier are cleaned too.
+
+    Two participants' sleep files (A3OU183, AS2MVDL) stamp every interval with
+    one date, stacking months of nights onto a day or two (up to 691 h).
+
+    A few nights' RHR "at rest" is 130-154 bpm, 64-73 bpm above the person's
+    median, with a clear gap below them (the next is +47.5). Raised nights
+    under the limit stay: in this COVID dataset some are real illness.
+    """
+    rhr = [row["rhr"] for row in days.values() if "rhr" in row]
+    limit = float(np.median(rhr)) + _MAX_RHR_ABOVE_MEDIAN if rhr else np.inf
+    for row in days.values():
+        if row.get("rhr", 0.0) > limit:
+            del row["rhr"]
+        in_bed = row.get("sleep_hours", 0.0) / row.get("sleep_efficiency", 1.0)
+        if in_bed > 24:
+            for c in _SLEEP_COLUMNS:
+                row.pop(c, None)
 
 
 def _stanford_members(z: zipfile.ZipFile) -> dict[str, dict[str, list[str]]]:

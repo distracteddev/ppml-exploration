@@ -22,7 +22,7 @@ Two techniques are on by default, and a third is one flag away:
 | Layers | Federated learning + secure aggregation | + distributed differential privacy |
 | Operator sees | Public keys, ciphertexts, masked vectors that look random, the summed update, the model | The same, with noise in the sum |
 | Not covered | Inference attacks on the summed updates or the final model ("reverse engineering") | Membership in the service; see "Threat model and limitations" |
-| Accuracy (MAE) | 2.43 bpm | 2.47–2.66 bpm depending on σ |
+| Accuracy (MAE) | 2.41 bpm | 2.43–2.64 bpm depending on σ |
 
 Under the default, raw data and features never leave the device, so the
 server has nothing at rest to protect. Each user's predictions are also made
@@ -35,7 +35,7 @@ keeps outside third parties out.
 An alternative that fits the default goal is **confidential computing**:
 devices encrypt their data to an attested hardware enclave (AWS Nitro
 Enclaves, Azure confidential VMs, GCP Confidential Space) and the model is
-trained centrally inside it. That reaches centralised accuracy (2.37 bpm) but
+trained centrally inside it. That reaches centralised accuracy (2.34 bpm) but
 means trusting the hardware vendor and the cloud provider. It is not built
 here.
 
@@ -92,14 +92,14 @@ original hand-set generator (`--generator literature`):
 
 | Predictor | Calibrated | Hand-set |
 |---|---|---|
-| Noise floor: an oracle that knows everything but tomorrow's random noise (see below) | 1.97 | 0.92 |
+| Noise floor: an oracle that knows everything but tomorrow's random noise (see below) | 1.94 | 0.92 |
 | "Tomorrow = today" | 3.39 | 2.01 |
-| "Tomorrow = my 28-day average" | 3.03 | 1.91 |
-| **Federated + secure aggregation (default, 60 rounds)** | **2.43** | **1.29** |
-| + DP, σ = 1, 60 rounds, ≤ 12 rounds per device | 2.47 | 1.33 |
-| + DP, σ = 2, 80 rounds, ≤ 8 rounds per device | 2.64 | 1.39 |
-| + DP, σ = 3, 80 rounds, ≤ 8 rounds per device | 2.66 | 1.49 |
-| Centralised, non-private (pools everyone's raw data; reference only) | 2.37 | 1.22 |
+| "Tomorrow = my 28-day average" | 3.01 | 1.91 |
+| **Federated + secure aggregation (default, 60 rounds)** | **2.41** | **1.29** |
+| + DP, σ = 1, 60 rounds, ≤ 12 rounds per device | 2.43 | 1.33 |
+| + DP, σ = 2, 80 rounds, ≤ 8 rounds per device | 2.48 | 1.39 |
+| + DP, σ = 3, 80 rounds, ≤ 8 rounds per device | 2.64 | 1.49 |
+| Centralised, non-private (pools everyone's raw data; reference only) | 2.34 | 1.22 |
 
 Calibrated users are much noisier, as real users are: their RHR varies more
 from night to night and about 27% of their days are missing.
@@ -132,7 +132,7 @@ simulation-only) gives answers that do not come from the model.
   held-out day measures the effect the model has learned. Hand-set generator:
   alcohol 4.45 bpm (built in: 4.5), an hour of vigorous exercise 1.33 bpm
   (1.8). Calibrated default, whose effects each preset's `effect_scale`
-  multiplies: alcohol 5.26 bpm (built in: 5.74), exercise 1.23 bpm (2.30).
+  multiplies: alcohol 5.31 bpm (built in: 5.81), exercise 1.26 bpm (2.32).
   In both, sleep debt and the illness signature (temperature, respiration and
   SpO2 together) raise the prediction, as they should.
 
@@ -166,17 +166,17 @@ grid (σ 0–3 use the schedules above; other values use 80 rounds, ≤ 8 per
 device); `--users` changes the population, and run time grows faster than
 linearly with it.
 
-On the calibrated default (`ppml-hr --tradeoff`, 267 s), errors are larger
+On the calibrated default (`ppml-hr --tradeoff`, 258 s), errors are larger
 but the picture is the same. The noisier data blurs the effects: the
-calibrated population's built-in effects are 5.75 and 2.30 bpm, and under DP
-sleep debt came out positive on only 4 of 5 seeds at σ = 1 and σ = 3:
+calibrated population's built-in effects are 5.82 and 2.33 bpm, and at σ = 3
+sleep debt came out positive on only 4 of 5 seeds:
 
-| Setting | MAE | × floor | Alcohol (5.75) | Exercise (2.30) |
+| Setting | MAE | × floor | Alcohol (5.82) | Exercise (2.33) |
 |---|---|---|---|---|
-| No DP, 60 rounds | 2.450 [2.427–2.472] | 1.23 [1.22–1.24] | 5.42 [5.07–5.62] | 1.60 [1.32–1.91] |
-| σ = 1, 60 rounds, ≤ 12 | 2.467 [2.424–2.488] | 1.24 [1.22–1.25] | 5.32 [4.82–5.57] | 1.50 [1.26–1.98] |
-| σ = 2, 80 rounds, ≤ 8 | 2.509 [2.483–2.521] | 1.26 [1.25–1.26] | 5.23 [4.75–5.80] | 1.75 [1.45–1.93] |
-| σ = 3, 80 rounds, ≤ 8 | 2.557 [2.514–2.608] | 1.28 [1.25–1.31] | 5.09 [4.51–5.76] | 1.31 [−0.26–2.83] |
+| No DP, 60 rounds | 2.428 [2.404–2.451] | 1.24 [1.23–1.25] | 5.49 [5.13–5.68] | 1.63 [1.33–1.94] |
+| σ = 1, 60 rounds, ≤ 12 | 2.447 [2.420–2.472] | 1.25 [1.24–1.26] | 5.41 [5.13–5.65] | 1.40 [1.15–1.95] |
+| σ = 2, 80 rounds, ≤ 8 | 2.485 [2.469–2.504] | 1.27 [1.26–1.28] | 5.23 [5.07–5.34] | 1.63 [1.21–2.21] |
+| σ = 3, 80 rounds, ≤ 8 | 2.512 [2.490–2.522] | 1.28 [1.26–1.29] | 5.42 [4.64–6.11] | 1.49 [0.43–2.18] |
 
 ## Real data
 
@@ -189,10 +189,14 @@ only the settings fitted to each.
 |---|---|---|---|---|---|
 | PMData | Fitbit Versa 2 | 16 | 1,828 | per-night value in `sleep_score.csv` | HRV, breathing, skin temp., SpO2, active energy, alcohol |
 | LifeSnaps | Fitbit Sense | 43 of 71 | 2,444 | `nremhr`: mean heart rate in non-REM sleep | sleep stages, active energy, alcohol |
-| Stanford COVID-19 wearables | mostly Fitbit | 117 of 118 | 8,897 | derived: median heart rate 00:00–05:59 after 12 minutes without steps (Mishra et al.) | HRV, breathing, skin temp., SpO2, active energy, vigorous minutes, alcohol; sleep for 32 users only |
+| Stanford COVID-19 wearables | mostly Fitbit | 117 of 118 | 8,890 | derived: median heart rate 00:00–05:59 after 12 minutes without steps (Mishra et al.) | HRV, breathing, skin temp., SpO2, active energy, vigorous minutes, alcohol; sleep for 30 users only |
 
 Fitbit's own daily "resting heart rate" is a smoothed estimate that barely
 moves from one day to the next, so each loader uses a nightly reading.
+The Stanford loader drops values that cannot be real: nights longer than a
+day (two participants' sleep files stamp every interval with one date) and
+the 7 nights whose RHR "at rest" is more than 50 bpm above that person's
+median. Raised nights below that stay, since some are real illness.
 
 ```sh
 python -m ppml_hr.datasets fetch pmdata      # also lifesnaps (615 MB), stanford (378 MB)
@@ -214,8 +218,8 @@ or pinned revision.
 |---|---|---|---|
 | "Tomorrow = today" | **0.87** | 3.85 | 3.87 |
 | "Tomorrow = my 28-day average" | 1.77 | **3.30** | 3.27 |
-| Federated + secure aggregation | 0.99 | 3.32 | **3.16** |
-| Centralised, non-private | 0.94–1.81 | 3.47–3.57 | 3.17–3.23 |
+| Federated + secure aggregation | 0.99 | 3.32 | **3.17** |
+| Centralised, non-private | 0.94–1.81 | 3.47–3.57 | 3.17–3.21 |
 
 Only on Stanford, the one dataset with over 100 users, does the model beat
 both naive predictors. PMData's nightly RHR drifts like a random walk, so
@@ -227,16 +231,16 @@ the same held-out real nights, mean of seeds 0–2):
 
 | Trained on | PMData | LifeSnaps | Stanford |
 |---|---|---|---|
-| the real users | 0.99 | 3.32 | 3.16 |
-| synthetic users calibrated to the dataset | **1.55** | 3.52 | 3.25 |
-| hand-set synthetic users | 2.03 | **3.36** | **3.21** |
+| the real users | 0.99 | 3.32 | 3.17 |
+| synthetic users calibrated to the dataset | **1.55** | 3.52 | 3.26 |
+| hand-set synthetic users | 2.03 | **3.36** | **3.22** |
 
 Calibration halves PMData's gap to real-data training, but on LifeSnaps and
 Stanford the calibrated model does slightly worse than the hand-set one
 (within seed-to-seed variation for LifeSnaps: 3.35 to 3.68). Matching summary
 statistics does not guarantee matching predictive relationships: one
 untested explanation is that the calibrated populations carry stronger
-behavioural effects (`effect_scale` 1.1 and 1.4), including an alcohol effect
+behavioural effects (`effect_scale` 1.1 and 1.5), including an alcohol effect
 whose cause these datasets cannot show.
 
 **How calibration works.** `calibrate.py` uses indirect inference: it
