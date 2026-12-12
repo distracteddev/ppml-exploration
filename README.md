@@ -140,8 +140,10 @@ python -m ppml_hr.calibrate pmdata           # refit that dataset's preset
 ```
 
 On a real dataset, every device joins every round, the minimum round size is
-half the users, and without DP there is no participation cap. Fetches check
-each download against its published checksum or pinned revision.
+half the users, and without DP there is no participation cap. With DP the cap
+stays at 12, and since every device has used it up by then, training stops
+after 12 rounds. Fetches check each download against its published checksum
+or pinned revision.
 
 **Training and testing on real users** (MAE in bpm on each user's most recent
 20% of nights, no DP, mean of seeds 0–2):

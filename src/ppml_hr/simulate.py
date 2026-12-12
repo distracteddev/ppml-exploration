@@ -109,6 +109,12 @@ def _fill_population_defaults(a: argparse.Namespace, n_users: int) -> None:
         a.min_participants = max(n_users // 2, a.max_colluders + 2) if small else 20
     if a.max_rounds_per_device is None:
         a.max_rounds_per_device = a.rounds if small and a.noise == 0 else 12
+    if a.sampling_rate >= 1.0 and a.rounds > a.max_rounds_per_device:
+        # Every device joins every round, so after the cap no round can go ahead,
+        # yet each would still be charged to the privacy budget.
+        print(f"Every device joins every round, so training stops at the participation cap: "
+              f"{a.max_rounds_per_device} rounds, not {a.rounds}.")
+        a.rounds = a.max_rounds_per_device
 
 
 def _sim_to_real(a: argparse.Namespace, real_cfg: FedConfig, real: list[Device]) -> None:

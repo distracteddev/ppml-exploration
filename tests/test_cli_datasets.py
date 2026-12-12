@@ -95,3 +95,15 @@ def test_sim_to_real_scores_real_and_synthetic_training_on_the_same_real_days(tm
     maes = dict(re.findall(r"trained on (.+?):\s+MAE ([\d.]+)", out))
     assert set(maes) == {"the real users", "synthetic users calibrated to pmdata", "hand-set synthetic users"}
     assert re.search(r"scored on (\d+) held-out real nights", out)
+
+
+def test_with_dp_on_a_real_dataset_no_round_is_run_after_every_device_hits_its_cap(tmp_path, capsys):
+    # Every device joins every round, so once all have used their 12 rounds no
+    # later round can go ahead, and charging the privacy budget for it is pure loss.
+    _write_as_pmdata(tmp_path, n_users=10, n_days=60)
+
+    main(["--dataset", "pmdata", "--data-dir", str(tmp_path), "--noise", "1", "--rounds", "20", "--eval-every", "20"])
+
+    out = capsys.readouterr().out
+    assert "only 0 devices" not in out
+    assert re.search(r"\((\d+) rounds, q=1\.0\)", out).group(1) == "12"
