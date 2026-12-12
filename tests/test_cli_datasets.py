@@ -83,3 +83,15 @@ def test_synthetic_users_are_calibrated_to_the_real_datasets_by_default(capsys):
 
     main(["--generator", "literature", "--users", "60", "--days", "90", "--rounds", "2", "--eval-every", "2"])
     assert "hand-set" in capsys.readouterr().out
+
+
+def test_sim_to_real_scores_real_and_synthetic_training_on_the_same_real_days(tmp_path, capsys):
+    _write_as_pmdata(tmp_path, n_users=10, n_days=60)
+
+    main(["--dataset", "pmdata", "--data-dir", str(tmp_path), "--sim-to-real",
+          "--users", "40", "--days", "60", "--rounds", "3"])
+
+    out = capsys.readouterr().out
+    maes = dict(re.findall(r"trained on (.+?):\s+MAE ([\d.]+)", out))
+    assert set(maes) == {"the real users", "synthetic users calibrated to pmdata", "hand-set synthetic users"}
+    assert re.search(r"scored on (\d+) held-out real nights", out)

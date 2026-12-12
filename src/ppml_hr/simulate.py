@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import time
 from pathlib import Path
 
@@ -19,7 +20,7 @@ import numpy as np
 from . import model
 from .client import Device
 from .calibrate import PRESETS_DIR, load_preset, pooled_population
-from .data import UserData, generate_population
+from .data import GeneratorSettings, UserData, generate_population
 from .datasets import DATASETS
 from .features import to_bpm
 from .secagg import KeyAdvert, UnmaskResponse
@@ -110,6 +111,48 @@ def _fill_population_defaults(a: argparse.Namespace, n_users: int) -> None:
         a.max_rounds_per_device = a.rounds if small and a.noise == 0 else 12
 
 
+def _sim_to_real(a: argparse.Namespace, real_cfg: FedConfig, real: list[Device]) -> None:
+    """How well does a model trained on synthetic users do on real ones?
+
+    Three models, each scored on the same held-out real nights: one trained on the
+    real users (the reference), one on synthetic users calibrated to this dataset,
+    and one on the original hand-set generator. Both synthetic populations leave
+    out the signals this dataset lacks, so they differ only in their settings.
+    """
+    preset = load_preset(PRESETS_DIR / f"{a.dataset}.json")
+    hand_set = GeneratorSettings(absent_signals=preset.absent_signals)
+    # About 50 devices per round, as in the default synthetic run.
+    synthetic_cfg = dataclasses.replace(
+        real_cfg, sampling_rate=min(1.0, 50 / a.users),
+        min_participants=min(20, max(a.max_colluders + 2, a.users // 2)),
+    )
+
+    def synthetic(settings: GeneratorSettings) -> list[Device]:
+        return [Device(u, seed=a.seed * 100_003 + u.user_id)
+                for u in generate_population(a.users, a.days, seed=a.seed, settings=settings)]
+
+    runs = [
+        ("the real users", real, real_cfg),
+        (f"synthetic users calibrated to {a.dataset}", synthetic(preset), synthetic_cfg),
+        ("hand-set synthetic users", synthetic(hand_set), synthetic_cfg),
+    ]
+    results = []
+    for label, devices, cfg in runs:
+        coord = Coordinator(devices, cfg)
+        for r in range(1, a.rounds + 1):
+            coord.train_round(r)
+        scorer = Coordinator(real, real_cfg)
+        scorer.params = coord.params
+        results.append((label, scorer.evaluate()))
+
+    ev = results[0][1]
+    print(f"Models scored on {ev.n} held-out real nights (MAE, bpm):")
+    print(f"  tomorrow = today:                              {ev.mae_persistence:.3f}")
+    print(f"  tomorrow = my 28-day mean:                     {ev.mae_baseline:.3f}")
+    for label, ev in results:
+        print(f"  trained on {label + ':':37s} MAE {ev.mae_model:.3f}")
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", choices=("synthetic", *DATASETS), default="synthetic")
@@ -136,7 +179,12 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--compare", action="store_true", help="also train a centralised non-private model")
     ap.add_argument("--show-transcript", action="store_true")
+    ap.add_argument("--sim-to-real", action="store_true",
+                    help="with a real --dataset: also train on synthetic users (calibrated, and hand-set) and "
+                    "score every model on the same held-out real nights")
     a = ap.parse_args(argv)
+    if a.sim_to_real and a.dataset == "synthetic":
+        ap.error("--sim-to-real needs a real --dataset")
 
     t0 = time.time()
     users = _load_users(a)
@@ -153,6 +201,10 @@ def main(argv: list[str] | None = None) -> None:
         ap.error(str(e))
 
     devices = [Device(u, seed=a.seed * 100_003 + u.user_id) for u in users]
+    if a.sim_to_real:
+        _sim_to_real(a, cfg, devices)
+        print(f"\nDone in {time.time() - t0:.0f}s.")
+        return
     coord = Coordinator(devices, cfg)
 
     ev = coord.evaluate()
