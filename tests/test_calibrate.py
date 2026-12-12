@@ -1,0 +1,46 @@
+"""Calibration recovers the settings that generated a population."""
+
+import numpy as np
+import pytest
+
+from ppml_hr.calibrate import calibrate
+from ppml_hr.data import GeneratorSettings, generate_population
+
+
+def test_calibration_recovers_known_settings():
+    truth = GeneratorSettings(
+        rhr_mean=66.0, rhr_sd=5.0,
+        ar_coef=(0.6, 0.95), ar_sd=(1.05, 2.4),
+        sleep_need_mean=7.0, sleep_need_sd=0.6, sleep_night_sd=1.0,
+        steps_median=11000.0, steps_person_sd=0.5, steps_day_sd=0.5,
+        missing_rate=0.15,
+    )
+    # The "real" population uses its own seed, unrelated to calibration's simulations.
+    observed = generate_population(200, n_days=150, seed=123, settings=truth)
+
+    fitted = calibrate(observed).settings
+
+    assert fitted.rhr_mean == pytest.approx(truth.rhr_mean, abs=1.0)
+    assert fitted.rhr_sd == pytest.approx(truth.rhr_sd, abs=1.0)
+    assert np.mean(fitted.ar_coef) == pytest.approx(np.mean(truth.ar_coef), abs=0.07)
+    assert np.mean(fitted.ar_sd) == pytest.approx(np.mean(truth.ar_sd), rel=0.15)
+    assert fitted.sleep_need_mean == pytest.approx(truth.sleep_need_mean, abs=0.2)
+    assert fitted.sleep_need_sd == pytest.approx(truth.sleep_need_sd, abs=0.15)
+    assert fitted.sleep_night_sd == pytest.approx(truth.sleep_night_sd, rel=0.15)
+    assert fitted.steps_median == pytest.approx(truth.steps_median, rel=0.1)
+    assert fitted.steps_person_sd == pytest.approx(truth.steps_person_sd, rel=0.2)
+    assert fitted.steps_day_sd == pytest.approx(truth.steps_day_sd, rel=0.15)
+    assert fitted.missing_rate == pytest.approx(truth.missing_rate, abs=0.02)
+
+
+def test_calibration_reports_statistics_it_cannot_match():
+    # A perfectly steady RHR: the generator's built-in effects (alcohol, workouts,
+    # sleep debt, illness) move RHR from night to night whatever the settings say.
+    observed = generate_population(100, n_days=150, seed=3)
+    for u in observed:
+        u.signals["rhr"] = np.where(np.isnan(u.signals["rhr"]), np.nan, 60.0 + u.user_id % 10)
+
+    result = calibrate(observed)
+
+    assert "rhr_change_sd" in result.unmatched
+    assert "sleep_level_median" not in result.unmatched

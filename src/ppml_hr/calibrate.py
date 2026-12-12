@@ -1,0 +1,142 @@
+"""Fit the synthetic generator's settings to a real dataset.
+
+Indirect inference: compute summary statistics of the real users, generate a
+synthetic population, compute the same statistics on it, and nudge each
+setting until its statistic matches. Because both sides use the same
+statistic, it need not be an unbiased estimate of the setting. That matters
+here: real day-to-day RHR variation contains alcohol, sleep debt and illness,
+which the generator adds on top of its own AR(1) wobble.
+
+Settings whose statistic the dataset cannot supply keep their defaults.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from .data import GeneratorSettings, UserData, generate_population
+
+MIN_VALUES = 30  # a user contributes to a statistic only with this many values
+_SIM_USERS = 300
+_ITERATIONS = 25
+MATCH_TOLERANCE = 0.05  # a statistic is matched when within 5% of its target
+
+
+def _per_user(users: list[UserData], signal: str, f: Callable[[np.ndarray], float]) -> np.ndarray:
+    vals = [f(x) for u in users if np.isfinite(x := u.signals[signal]).sum() >= MIN_VALUES]
+    return np.array([v for v in vals if np.isfinite(v)])
+
+
+def _lag1_autocorr(x: np.ndarray) -> float:
+    d = x - np.nanmean(x)
+    ok = np.isfinite(d[1:]) & np.isfinite(d[:-1])
+    return float(np.corrcoef(d[1:][ok], d[:-1][ok])[0, 1]) if ok.sum() >= MIN_VALUES // 2 else np.nan
+
+
+def _change_sd(x: np.ndarray) -> float:
+    dx = np.diff(x)
+    return float(np.nanstd(dx)) if np.isfinite(dx).sum() >= MIN_VALUES // 2 else np.nan
+
+
+def _worn_steps(x: np.ndarray) -> np.ndarray:
+    return np.where(x > 100, x, np.nan)  # near-zero days are the device not worn
+
+
+def statistics(users: list[UserData]) -> dict[str, float]:
+    """The summary statistics calibration matches. A statistic the data cannot
+    supply (too few users with enough values) is absent."""
+    s: dict[str, float] = {}
+
+    def put(name: str, values: np.ndarray, reduce: Callable[[np.ndarray], float], min_users: int = 5) -> None:
+        if len(values) >= min_users:
+            s[name] = float(reduce(values))
+
+    rhr_level = _per_user(users, "rhr", np.nanmean)
+    put("rhr_level_median", rhr_level, np.median)
+    put("rhr_level_sd", rhr_level, np.std)
+    put("rhr_autocorr", _per_user(users, "rhr", _lag1_autocorr), np.median)
+    put("rhr_change_sd", _per_user(users, "rhr", _change_sd), np.median)
+
+    sleep_level = _per_user(users, "sleep_hours", np.nanmean)
+    put("sleep_level_median", sleep_level, np.median)
+    put("sleep_level_sd", sleep_level, np.std)
+    put("sleep_night_sd", _per_user(users, "sleep_hours", np.nanstd), np.median)
+
+    log_steps = [np.log(_worn_steps(u.signals["steps"])) for u in users]
+    as_users = [UserData(u.user_id, {"steps": x}, u.start_weekday) for u, x in zip(users, log_steps)]
+    steps_level = _per_user(as_users, "steps", np.nanmedian)
+    put("steps_level", np.exp(steps_level), np.median)
+    put("steps_person_sd", steps_level, np.std)
+    put("steps_day_sd", _per_user(as_users, "steps", np.nanstd), np.median)
+
+    with_rhr = [u for u in users if np.isfinite(u.signals["rhr"]).any()]
+    put("missing_rate", np.array([np.isnan(u.signals["rhr"]).mean() for u in with_rhr]), np.mean)
+    return s
+
+
+def _shift_range(r: tuple[float, float], by: float, lo: float, hi: float) -> tuple[float, float]:
+    half = (r[1] - r[0]) / 2
+    centre = float(np.clip((r[0] + r[1]) / 2 + by, lo + half, hi - half))
+    return (centre - half, centre + half)
+
+
+def _add(by: float, lo: float = -np.inf, hi: float = np.inf) -> Callable[[float], float]:
+    return lambda v: float(np.clip(v + by, lo, hi))
+
+
+# setting -> (statistic it is matched to, how to update it given target and simulated value)
+_UPDATES: dict[str, tuple[str, Callable[[object, float, float], object]]] = {
+    "rhr_mean": ("rhr_level_median", lambda v, t, m: v + (t - m)),
+    "rhr_sd": ("rhr_level_sd", lambda v, t, m: max(v * t / m, 0.1)),
+    "ar_coef": ("rhr_autocorr", lambda v, t, m: _shift_range(v, t - m, 0.0, 0.99)),
+    "ar_sd": ("rhr_change_sd", lambda v, t, m: (v[0] * t / m, v[1] * t / m)),
+    "sleep_need_mean": ("sleep_level_median", lambda v, t, m: v + (t - m)),
+    "sleep_need_sd": ("sleep_level_sd", lambda v, t, m: max(v * t / m, 0.01)),
+    "sleep_night_sd": ("sleep_night_sd", lambda v, t, m: max(v * t / m, 0.05)),
+    "steps_median": ("steps_level", lambda v, t, m: v * t / m),
+    "steps_person_sd": ("steps_person_sd", lambda v, t, m: max(v * t / m, 0.01)),
+    "steps_day_sd": ("steps_day_sd", lambda v, t, m: max(v * t / m, 0.01)),
+    "missing_rate": ("missing_rate", lambda v, t, m: float(np.clip(v + (t - m), 0.0, 0.9))),
+}
+
+
+@dataclass(frozen=True)
+class Calibration:
+    settings: GeneratorSettings
+    targets: dict[str, float]  # statistics of the real users
+    achieved: dict[str, float]  # the same statistics of a population generated with ``settings``
+    fitted: tuple[str, ...]  # settings fitted to data; the rest keep their defaults
+
+    @property
+    def unmatched(self) -> tuple[str, ...]:
+        """Statistics no setting could reach: where the generator's structure, not
+        just its settings, differs from the data."""
+        return tuple(
+            k for k, t in self.targets.items()
+            if abs(self.achieved[k] - t) > MATCH_TOLERANCE * max(abs(t), 1e-9)
+        )
+
+
+def calibrate(users: list[UserData], start: GeneratorSettings = GeneratorSettings(), seed: int = 0) -> Calibration:
+    targets = statistics(users)
+    spans = [u.n_days for u in users if np.isfinite(u.signals["rhr"]).sum() >= MIN_VALUES]
+    n_days = int(np.median(spans)) if spans else 150
+    fitted = tuple(name for name, (stat, _) in _UPDATES.items() if stat in targets)
+
+    settings = start
+    for _ in range(_ITERATIONS):
+        # The same seed every time (common random numbers), so the statistics
+        # move only because the settings did.
+        sim = statistics(generate_population(_SIM_USERS, n_days, seed=seed, settings=settings))
+        changes = {}
+        for name in fitted:
+            stat, update = _UPDATES[name]
+            changes[name] = update(getattr(settings, name), targets[stat], sim[stat])
+        settings = dataclasses.replace(settings, **changes)
+
+    achieved = statistics(generate_population(_SIM_USERS, n_days, seed=seed, settings=settings))
+    return Calibration(settings, targets, achieved, fitted)
