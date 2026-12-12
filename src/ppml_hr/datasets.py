@@ -1,8 +1,12 @@
 """Loaders that turn public wearable datasets into ``UserData``.
 
 A signal the dataset does not record is all-NaN, the same encoding the
-synthetic generator uses for a missing day. Raw files are read from a local
-cache; nothing here is committed to the repository.
+synthetic generator uses for a missing day.
+
+Each loader reads a dataset's files into a daily table (participant -> date
+-> signal values), then turns that into users. The daily tables are
+committed in ``real_data/`` (``export_daily`` writes them, ``load_daily``
+reads them), so the real datasets work without a download.
 """
 
 from __future__ import annotations
@@ -66,8 +70,16 @@ def load_pmdata(root: Path) -> list[UserData]:
     barely moves from one day to the next, while the task (and the synthetic
     generator) is about tonight's RHR. The nightly value is in whole bpm.
     """
-    users = []
-    for uid, pdir in enumerate(sorted(p for p in Path(root).iterdir() if (p / "fitbit").is_dir())):
+    return _pmdata_users(_pmdata_daily(root))
+
+
+# participant -> date -> signal values
+Daily = dict[str, dict[date, dict[str, float]]]
+
+
+def _pmdata_daily(root: Path) -> Daily:
+    out: Daily = {}
+    for pdir in sorted(p for p in Path(root).iterdir() if (p / "fitbit").is_dir()):
         days: dict[date, dict[str, float]] = defaultdict(dict)
         f = pdir / "fitbit"
 
@@ -109,8 +121,12 @@ def load_pmdata(root: Path) -> list[UserData]:
             days[_day(rec["dateTime"])]["hi_intensity_min"] = float(rec["value"])
 
         if days:  # a participant with no records at all has no days to load
-            users.append(_to_user(uid, days))
-    return users
+            out[pdir.name] = days
+    return out
+
+
+def _pmdata_users(daily: Daily) -> list[UserData]:
+    return [_to_user(uid, daily[pid]) for uid, pid in enumerate(sorted(daily))]
 
 
 _LIFESNAPS_CSV = "daily_fitbit_sema_df_unprocessed.csv"
@@ -166,7 +182,11 @@ def load_lifesnaps(root: Path) -> list[UserData]:
     ``nremhr`` is the nightly reading. It runs a few bpm below RHR, which does
     not matter because the model predicts deviations from a personal baseline.
     """
-    by_user: dict[str, dict[date, dict[str, float]]] = defaultdict(lambda: defaultdict(dict))
+    return _lifesnaps_users(_lifesnaps_daily(root))
+
+
+def _lifesnaps_daily(root: Path) -> Daily:
+    by_user: Daily = defaultdict(lambda: defaultdict(dict))
     for r in _read_csv(Path(root) / _LIFESNAPS_CSV):
         row = by_user[r["id"]][date.fromisoformat(r["date"])]
         for col, signal in [("nremhr", "rhr"), *_LIFESNAPS_SIGNALS.items()]:
@@ -178,8 +198,16 @@ def load_lifesnaps(root: Path) -> list[UserData]:
             row["sleep_hours"] = asleep / 60
             row["sleep_efficiency"] = asleep / (in_bed_ms / 60_000)
         if (temp := _float(r["nightly_temperature"])) is not None:
-            row["skin_temp_dev"] = temp  # absolute for now; made relative below
-    users = [_to_user(uid, by_user[pid]) for uid, pid in enumerate(sorted(by_user))]
+            row["skin_temp"] = temp  # absolute; _lifesnaps_users makes it a deviation
+    return by_user
+
+
+def _lifesnaps_users(daily: Daily) -> list[UserData]:
+    def relabel(row: dict[str, float]) -> dict[str, float]:
+        return {("skin_temp_dev" if k == "skin_temp" else k): v for k, v in row.items()}
+
+    users = [_to_user(uid, {d: relabel(row) for d, row in daily[pid].items()})
+             for uid, pid in enumerate(sorted(daily))]
     for u in users:
         u.signals["skin_temp_dev"] = _deviation_from_past(u.signals["skin_temp_dev"])
     return users
@@ -276,14 +304,25 @@ def fetch_stanford(cache: Path, *, download: Downloader = _urlretrieve, md5: str
 
 def load_stanford(root: Path) -> list[UserData]:
     """Load the daily table ``fetch_stanford`` derived. RHR is nightly, at rest (see there)."""
-    by_user: dict[str, dict[date, dict[str, float]]] = defaultdict(dict)
+    return _stanford_users(_stanford_daily(root))
+
+
+def _stanford_daily(root: Path) -> Daily:
+    by_user: Daily = defaultdict(dict)
     for r in _read_csv(Path(root) / _STANFORD_CSV):
         by_user[r["user"]][date.fromisoformat(r["date"])] = {
             c: v for c in _STANFORD_COLUMNS if (v := _float(r[c])) is not None
         }
-    for days in by_user.values():
+    return by_user
+
+
+def _stanford_users(daily: Daily) -> list[UserData]:
+    users = []
+    for uid, pid in enumerate(sorted(daily)):
+        days = {d: dict(row) for d, row in daily[pid].items()}  # cleaning must not edit the table
         _drop_impossible_nights(days)
-    return [_to_user(uid, by_user[pid]) for uid, pid in enumerate(sorted(by_user))]
+        users.append(_to_user(uid, days))
+    return users
 
 
 _SLEEP_COLUMNS = ("sleep_hours", "sleep_efficiency", "deep_sleep_min", "rem_sleep_min")
@@ -402,6 +441,50 @@ DATASETS: dict[str, tuple[Callable[[Path], Path], Callable[[Path], list[UserData
     "lifesnaps": (fetch_lifesnaps, load_lifesnaps),
     "stanford": (fetch_stanford, load_stanford),
 }
+
+
+# name -> (read a fetched copy into a daily table, turn a daily table into users)
+_DAILY: dict[str, tuple[Callable[[Path], Daily], Callable[[Daily], list[UserData]]]] = {
+    "pmdata": (_pmdata_daily, _pmdata_users),
+    "lifesnaps": (_lifesnaps_daily, _lifesnaps_users),
+    "stanford": (_stanford_daily, _stanford_users),
+}
+REAL_DATA_DIR = Path(__file__).parent / "real_data"
+
+
+def export_daily(name: str, root: Path, path: Path | None = None) -> Path:
+    """Write the daily table of the copy fetched into ``root`` as JSON (default:
+    the committed ``real_data/<name>.json``): per participant, its dates and one
+    array per signal, null where a day has no value."""
+    daily = _DAILY[name][0](Path(root))
+    path = Path(path) if path else REAL_DATA_DIR / f"{name}.json"
+    participants = []
+    for pid in sorted(daily):
+        dates = sorted(daily[pid])
+        signals = sorted({k for row in daily[pid].values() for k in row})
+        cols: dict[str, list] = {"dates": [d.isoformat() for d in dates]}
+        for k in signals:
+            vals = (daily[pid][d].get(k) for d in dates)
+            cols[k] = [None if v is None or np.isnan(v) else v for v in vals]
+        participants.append(f"  {json.dumps(pid)}: {json.dumps(cols, separators=(',', ':'))}")
+    # One participant per line keeps the file diffable.
+    head = json.dumps({"dataset": name, "source": SOURCES[name], "participants": "@"}, indent=1)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(head.replace('"@"', "{\n" + ",\n".join(participants) + "\n }") + "\n")
+    return path
+
+
+def load_daily(name: str, path: Path | None = None) -> list[UserData]:
+    """Users from an exported daily table (default: the committed one)."""
+    doc = json.loads((Path(path) if path else REAL_DATA_DIR / f"{name}.json").read_text())
+    daily: Daily = {}
+    for pid, cols in doc["participants"].items():
+        signals = [k for k in cols if k != "dates"]
+        daily[pid] = {
+            date.fromisoformat(d): {k: v for k in signals if (v := cols[k][i]) is not None}
+            for i, d in enumerate(cols["dates"])
+        }
+    return _DAILY[name][1](daily)
 
 
 def main(argv: list[str] | None = None) -> None:
