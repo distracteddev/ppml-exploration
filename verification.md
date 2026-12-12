@@ -14,7 +14,7 @@ This document lists the checks that exist today, what each one shows, and how to
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 
-.venv/bin/pytest                        # fast suite, ~14s; skips slow tests
+.venv/bin/pytest                        # fast suite, ~45s; skips slow tests
 .venv/bin/pytest -m slow                # default-size learning verification, ~45s
 .venv/bin/pytest tests/test_verification.py   # just the ground-truth checks (fast ones)
 .venv/bin/ppml-hr --compare --verify    # full run with the verification report, ~1 min
@@ -23,6 +23,10 @@ python3 -m venv .venv
 
 `pyproject.toml` sets `addopts = "-m 'not slow'"`, so a plain `pytest` never trains at full size.
 Passing `-m slow` on the command line overrides it.
+
+Every measured figure below uses the original hand-set generator, as the tests do. `ppml-hr`
+now defaults to synthetic users calibrated to real datasets (README, "Real data"), so add
+`--generator literature` to reproduce these figures from the CLI.
 
 ## Layer 1: cryptographic building blocks
 

@@ -118,3 +118,14 @@ def test_table_columns_stay_aligned_for_long_labels_and_negative_effects():
     starts = lambda line: [i for i in range(1, len(line)) if line[i - 1] == " " and line[i - 2:i] == "  " and line[i] != " "]
     assert starts(one) == starts(quarter)
     assert "-0.88 [-1.25 to -0.50]" in quarter
+
+
+def test_the_built_in_row_shows_the_effects_of_the_populations_trained_on():
+    built_in = {name: (None if want is None else 2 * want) for name, _, want in REPORTED_EFFECTS}
+    runs = tuple(Run(seed, 1.3, 1.4, {name: 1.0 for name, _, _ in REPORTED_EFFECTS}, math.inf, math.inf, built_in)
+                 for seed in (0, 1))
+
+    header_rows = format_table([Row(setting_for(0), runs)], "t").splitlines()
+    built_in_line = next(line for line in header_rows if line.strip().startswith("built into the data"))
+
+    assert "9.00" in built_in_line and "3.60" in built_in_line  # twice 4.5 and 1.8

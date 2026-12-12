@@ -1,0 +1,101 @@
+{
+  "source": "Thambawita et al., PMData: a sports logging dataset, MMSys 2020 (CC BY-NC 4.0)",
+  "users": 16,
+  "settings": {
+    "rhr_mean": 56.5317418905404,
+    "rhr_sd": 6.300792876068198,
+    "ar_coef": [
+      0.6399999999999999,
+      0.99
+    ],
+    "ar_sd": [
+      0.2338138163916,
+      0.5344315803236569
+    ],
+    "sleep_need_mean": 7.691011581777132,
+    "sleep_need_sd": 0.44236512391629473,
+    "sleep_shortfall_mean": 0.4,
+    "sleep_shortfall_sd": 0.4,
+    "sleep_night_sd": 1.5935221289348005,
+    "steps_median": 11789.04175550711,
+    "steps_person_sd": 0.5891896567889933,
+    "steps_day_sd": 0.5723261296126895,
+    "missing_rate": 0.23365714344570052,
+    "effect_scale": 0.586664843717981,
+    "absent_signals": [
+      "hrv",
+      "resp_rate",
+      "skin_temp_dev",
+      "spo2",
+      "active_kcal",
+      "alcohol"
+    ]
+  },
+  "fitted": [
+    "rhr_mean",
+    "rhr_sd",
+    "ar_coef",
+    "ar_sd",
+    "sleep_need_mean",
+    "sleep_need_sd",
+    "sleep_night_sd",
+    "steps_median",
+    "steps_person_sd",
+    "steps_day_sd",
+    "missing_rate",
+    "effect_scale"
+  ],
+  "unmatched": [
+    "rhr_autocorr"
+  ],
+  "statistics": {
+    "rhr_level_median": {
+      "real": 57.48571428571429,
+      "synthetic": 57.485693107746485
+    },
+    "rhr_level_sd": {
+      "real": 6.457641557956099,
+      "synthetic": 6.4576727431012255
+    },
+    "rhr_autocorr": {
+      "real": 0.8505906814810529,
+      "synthetic": 0.529977156932141
+    },
+    "rhr_change_sd": {
+      "real": 1.3175146584938857,
+      "synthetic": 1.3175324458155924
+    },
+    "rhr_sleep_debt_slope": {
+      "real": 0.5557836861847238,
+      "synthetic": 0.5557853681592728
+    },
+    "sleep_level_median": {
+      "real": 7.291046831955923,
+      "synthetic": 7.291045469678459
+    },
+    "sleep_level_sd": {
+      "real": 0.5295554519392338,
+      "synthetic": 0.5295526640938741
+    },
+    "sleep_night_sd": {
+      "real": 1.5744910260359994,
+      "synthetic": 1.5744911973687616
+    },
+    "steps_level": {
+      "real": 11620.15263138133,
+      "synthetic": 11620.14274004085
+    },
+    "steps_person_sd": {
+      "real": 0.5754549212422049,
+      "synthetic": 0.575475996123607
+    },
+    "steps_day_sd": {
+      "real": 0.5777232644979744,
+      "synthetic": 0.5777232644979744
+    },
+    "missing_rate": {
+      "real": 0.23627172433431926,
+      "synthetic": 0.2363157894736842
+    }
+  }
+}

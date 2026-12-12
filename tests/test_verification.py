@@ -38,7 +38,25 @@ def test_generated_data_is_unchanged_for_a_fixed_seed():
 
 
 def test_truth_reconstructs_resting_heart_rate():
-    for u in generate_population(5, n_days=80, seed=11):
+    _assert_truth_reconstructs_rhr(generate_population(5, n_days=80, seed=11))
+
+
+def test_truth_reconstructs_resting_heart_rate_with_calibrated_effect_sizes():
+    from ppml_hr.calibrate import PRESETS_DIR, load_preset
+
+    settings = load_preset(PRESETS_DIR / "stanford.json")
+    assert settings.effect_scale != 1.0  # otherwise this test shows nothing
+    _assert_truth_reconstructs_rhr(generate_population(5, n_days=80, seed=11, settings=settings))
+
+
+def test_the_pooled_population_keeps_its_ground_truth():
+    from ppml_hr.calibrate import pooled_population
+
+    _assert_truth_reconstructs_rhr(pooled_population(12, n_days=80, seed=11))
+
+
+def _assert_truth_reconstructs_rhr(users):
+    for u in users:
         g = u.truth
         t = np.arange(u.n_days)
         prev_alcohol = np.concatenate([[0.0], g.alcohol[:-1]])
@@ -189,3 +207,21 @@ def test_cli_verify_prints_floor_and_effects(capsys):
     assert "noise floor (oracle)" in out
     for effect in ("alcohol tonight", "1 h vigorous exercise", "+1 h sleep debt", "illness signature"):
         assert effect in out
+
+
+def test_the_built_in_effects_are_scaled_like_the_population_that_was_generated():
+    from ppml_hr.calibrate import PRESETS_DIR, load_preset
+    from ppml_hr.verify import built_in_effects
+
+    stanford = load_preset(PRESETS_DIR / "stanford.json")
+    # The generator's means (comment above): alcohol 4.5 bpm, an hour of vigorous exercise 1.8 bpm.
+    for settings, scale in ((None, 1.0), (stanford, stanford.effect_scale)):
+        kw = {} if settings is None else {"settings": settings}
+        effects = built_in_effects(generate_population(20, n_days=40, seed=0, **kw))
+        assert effects["alcohol tonight"] == pytest.approx(4.5 * scale)
+        assert effects["1 h vigorous exercise"] == pytest.approx(1.8 * scale)
+        assert effects["+1 h sleep debt"] is None
+        # Independently of verify.py: the sensitivities the generator actually drew.
+        many = generate_population(4000, n_days=2, seed=1, **kw)
+        assert effects["alcohol tonight"] == pytest.approx(np.mean([u.truth.sens_alcohol for u in many]), rel=0.02)
+        assert effects["1 h vigorous exercise"] == pytest.approx(60 * np.mean([u.truth.sens_load for u in many]), rel=0.02)

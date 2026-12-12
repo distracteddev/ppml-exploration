@@ -14,10 +14,12 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 
+import numpy as np
+
 from .client import Device
 from .data import UserData
 from .server import Coordinator, FedConfig
-from .verify import REPORTED_EFFECTS, effect_bpm, noise_floor_mae
+from .verify import REPORTED_EFFECTS, built_in_effects, effect_bpm, noise_floor_mae
 
 
 @dataclass(frozen=True)
@@ -45,6 +47,7 @@ class Run:
     effects: dict[str, float]  # learned effect (bpm) per REPORTED_EFFECTS name
     release_epsilon: float
     operator_epsilon: float
+    built_in: dict[str, float | None] | None = None  # expected effect per name; None = the hand-set values
 
 
 @dataclass(frozen=True)
@@ -73,7 +76,8 @@ def _run(setting: Setting, seed: int, population: Callable[..., list[UserData]],
         coord.train_round(r)
     mae = coord.evaluate().mae_model
     effects = {name: effect_bpm(coord.params, devices, change) for name, change, _ in REPORTED_EFFECTS}
-    return Run(seed, mae, mae / noise_floor_mae(users), effects, coord.release_epsilon(), coord.operator_epsilon())
+    return Run(seed, mae, mae / noise_floor_mae(users), effects, coord.release_epsilon(), coord.operator_epsilon(),
+               built_in_effects(users))
 
 
 def tradeoff(sigmas: Sequence[float], seeds: int, population: Callable[..., list[UserData]],
@@ -104,8 +108,15 @@ def format_table(rows: Sequence[Row], title: str) -> str:
     """One line per setting: both epsilons, then mean [min to max] across seeds of each score."""
     n = len(rows[0].runs)
     header = ["setting", "eps hold", "eps oper", "MAE (bpm)", "x noise floor", *(name for name, _, _ in REPORTED_EFFECTS)]
-    built_in = ["built into the data", "", "", "", "",
-                *(f"{want:.2f}" if want is not None else "> 0" for _, _, want in REPORTED_EFFECTS)]
+    runs = [r for row in rows for r in row.runs]
+
+    def expected(name: str, want: float | None) -> str:
+        if want is None:
+            return "> 0"
+        # Each seed draws its own population; show their mean.
+        return f"{np.mean([r.built_in[name] if r.built_in else want for r in runs]):.2f}"
+
+    built_in = ["built into the data", "", "", "", "", *(expected(name, want) for name, _, want in REPORTED_EFFECTS)]
     body = []
     for row in rows:
         st, runs = row.setting, row.runs

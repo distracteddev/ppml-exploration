@@ -88,3 +88,16 @@ def test_every_aggregate_has_at_least_two_honest_inputs():
     coord = Coordinator(devices, FedConfig(max_colluders=5, min_participants=8, eval_cohort=7))
     assert coord._threshold(7, 1) >= 5 + 2
     coord.evaluate()  # 12 devices must form one cohort of 12, not two of 6 (< 7 required)
+
+
+def test_a_device_whose_local_training_diverges_does_not_break_the_round():
+    # Real data (one Stanford participant) made local SGD blow up to inf/NaN, and the
+    # non-finite update crashed fixed-point encoding. An absurd learning rate is a
+    # deterministic way to make every device's local training diverge.
+    devices = [Device(u, seed=u.user_id) for u in generate_population(10, n_days=90, seed=5)]
+    coord = Coordinator(devices, FedConfig(sampling_rate=1.0, min_participants=5, dropout=0.0, lr=1e6))
+
+    log = coord.train_round(1)
+
+    assert log.status == "ok"
+    assert np.isfinite(coord.params).all()

@@ -1,0 +1,100 @@
+{
+  "source": "Mishra et al., Pre-symptomatic detection of COVID-19 from smartwatch data, Nature Biomedical Engineering 4:1208, 2020 (no licence stated)",
+  "users": 117,
+  "settings": {
+    "rhr_mean": 62.91140388929101,
+    "rhr_sd": 9.41083813234026,
+    "ar_coef": [
+      0.23322974992067394,
+      0.5832297499206738
+    ],
+    "ar_sd": [
+      1.5588637140281933,
+      3.563117060635871
+    ],
+    "sleep_need_mean": 7.512802067773638,
+    "sleep_need_sd": 2.0064378996174237,
+    "sleep_shortfall_mean": 0.4,
+    "sleep_shortfall_sd": 0.4,
+    "sleep_night_sd": 1.311774393572598,
+    "steps_median": 7796.838440786324,
+    "steps_person_sd": 0.6443597711914546,
+    "steps_day_sd": 0.5287697491297675,
+    "missing_rate": 0.21300658535256117,
+    "effect_scale": 1.436416057190834,
+    "absent_signals": [
+      "hrv",
+      "resp_rate",
+      "skin_temp_dev",
+      "spo2",
+      "active_kcal",
+      "hi_intensity_min",
+      "alcohol"
+    ]
+  },
+  "fitted": [
+    "rhr_mean",
+    "rhr_sd",
+    "ar_coef",
+    "ar_sd",
+    "sleep_need_mean",
+    "sleep_need_sd",
+    "sleep_night_sd",
+    "steps_median",
+    "steps_person_sd",
+    "steps_day_sd",
+    "missing_rate",
+    "effect_scale"
+  ],
+  "unmatched": [],
+  "statistics": {
+    "rhr_level_median": {
+      "real": 65.0,
+      "synthetic": 64.9998530401066
+    },
+    "rhr_level_sd": {
+      "real": 9.498469955041417,
+      "synthetic": 9.498633137612039
+    },
+    "rhr_autocorr": {
+      "real": 0.324414562080634,
+      "synthetic": 0.3244176079347064
+    },
+    "rhr_change_sd": {
+      "real": 4.437122387506602,
+      "synthetic": 4.437001531137592
+    },
+    "rhr_sleep_debt_slope": {
+      "real": 1.0643124679555782,
+      "synthetic": 1.064359768652691
+    },
+    "sleep_level_median": {
+      "real": 7.007151726103242,
+      "synthetic": 7.0071563933456344
+    },
+    "sleep_level_sd": {
+      "real": 1.82364343138734,
+      "synthetic": 1.823627283203046
+    },
+    "sleep_night_sd": {
+      "real": 1.2560486102182757,
+      "synthetic": 1.256049053410349
+    },
+    "steps_level": {
+      "real": 7412.870722230982,
+      "synthetic": 7412.867277289227
+    },
+    "steps_person_sd": {
+      "real": 0.6362779199180126,
+      "synthetic": 0.6362714736465573
+    },
+    "steps_day_sd": {
+      "real": 0.5396669605100051,
+      "synthetic": 0.5396669605100051
+    },
+    "missing_rate": {
+      "real": 0.2164689813628204,
+      "synthetic": 0.21644688644688642
+    }
+  }
+}
