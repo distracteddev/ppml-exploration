@@ -14,7 +14,9 @@ import numpy as np
 import pytest
 
 from ppml_hr.data import SIGNALS
-from ppml_hr.datasets import PMDATA_REVISION, fetch_lifesnaps, fetch_pmdata, load_lifesnaps, load_pmdata
+from ppml_hr.datasets import (
+    PMDATA_REVISION, fetch_lifesnaps, fetch_pmdata, fetch_stanford, load_lifesnaps, load_pmdata, load_stanford,
+)
 
 
 def _write_pmdata_participant(root: Path, pid: str, *, scores, sleeps, steps, very_active) -> None:
@@ -239,3 +241,103 @@ def test_lifesnaps_zero_readings_are_missing(tmp_path):
         assert np.isnan(s[signal][0]), signal
     # Zero steps or exercise minutes are possible days, so they stay.
     assert s["steps"][0] == 0 and s["hi_intensity_min"][0] == 0
+
+
+def _minutes(start: str, n: int, value) -> list[tuple[str, int]]:
+    """``n`` per-minute readings from ``start`` (YYYY-MM-DD HH:MM), all equal to ``value``."""
+    from datetime import datetime, timedelta
+    t0 = datetime.fromisoformat(start)
+    return [((t0 + timedelta(minutes=i)).strftime("%Y-%m-%d %H:%M:%S"), value) for i in range(n)]
+
+
+def _stanford_zip(tmp_path: Path, files: dict[str, str]) -> bytes:
+    zpath = tmp_path / "fake.zip"
+    with zipfile.ZipFile(zpath, "w") as z:
+        for name, text in files.items():
+            z.writestr(f"COVID-19-Wearables/{name}", text)
+    return zpath.read_bytes()
+
+
+def _csv_text(header: str, user: str, rows) -> str:
+    return header + "\n" + "".join(f'"{user}","{ts}",' + ",".join(str(v) for v in vals) + "\n" for ts, *vals in rows)
+
+
+def _fetch_stanford(tmp_path: Path, files: dict[str, str]) -> Path:
+    blob = _stanford_zip(tmp_path, files)
+    cache = tmp_path / "cache"
+    fetch_stanford(cache, download=lambda url, dest: dest.write_bytes(blob), md5=hashlib.md5(blob).hexdigest())
+    return cache
+
+
+def test_stanford_nightly_rhr_is_the_median_heart_rate_at_rest_between_midnight_and_six(tmp_path):
+    hr = (
+        _minutes("2024-01-01 23:00", 60, 70)  # before midnight: not part of the night
+        + _minutes("2024-01-02 00:00", 60, 55)  # still, in the window: counts
+        + _minutes("2024-01-02 01:00", 120, 80)  # walking: excluded
+        + _minutes("2024-01-02 07:00", 60, 40)  # after 06:00: excluded
+        + _minutes("2024-01-03 00:00", 20, 50)  # next night: only 20 readings at rest, too few
+    )
+    steps = (
+        _minutes("2024-01-01 23:00", 120, 0)
+        + _minutes("2024-01-02 01:00", 120, 10)
+        + _minutes("2024-01-02 03:00", 60 * 45, 0)
+    )
+    cache = _fetch_stanford(tmp_path, {
+        "AAA_hr.csv": _csv_text('"user","datetime","heartrate"', "AAA", hr),
+        "AAA_steps.csv": _csv_text('"user","datetime","steps"', "AAA", steps),
+    })
+
+    [user] = load_stanford(cache)
+    s = user.signals
+
+    np.testing.assert_array_equal(s["rhr"], [np.nan, 55.0, np.nan])  # 2024-01-01, -02, -03
+    np.testing.assert_array_equal(s["steps"], [0, 1200, 0])
+    assert np.isnan(s["sleep_hours"]).all()  # this participant has no sleep file
+
+
+def test_stanford_sleep_stages_make_up_the_night_that_ends_each_morning(tmp_path):
+    header = '"user","datetime","stage_duration","stage"'
+    sleep = [
+        # Staged night ending 2024-01-02: 2 h asleep, 10 min awake.
+        ("2024-01-01 22:00:00", 3600, '"light"'), ("2024-01-01 23:00:00", 1800, '"deep"'),
+        ("2024-01-01 23:30:00", 600, '"wake"'), ("2024-01-01 23:40:00", 1800, '"rem"'),
+        # Classic night ending 2024-01-03: 1 h asleep; restless counts as awake.
+        ("2024-01-03 01:00:00", 3600, '"asleep"'), ("2024-01-03 02:00:00", 600, '"restless"'),
+        ("2024-01-03 02:10:00", 300, '"awake"'),
+    ]
+    cache = _fetch_stanford(tmp_path, {
+        "AAA_hr.csv": _csv_text('"user","datetime","heartrate"', "AAA", []),
+        "AAA_steps.csv": _csv_text('"user","datetime","steps"', "AAA", []),
+        "AAA_sleep.csv": _csv_text(header, "AAA", sleep),
+    })
+
+    [user] = load_stanford(cache)
+    s = user.signals
+
+    np.testing.assert_array_equal(s["sleep_hours"], [2.0, 1.0])
+    np.testing.assert_allclose(s["sleep_efficiency"], [7200 / 7800, 3600 / 4500])
+    np.testing.assert_array_equal(s["deep_sleep_min"], [30, np.nan])
+    np.testing.assert_array_equal(s["rem_sleep_min"], [30, np.nan])
+
+
+def test_stanford_merges_a_participants_recording_periods(tmp_path):
+    steps_header = '"user","datetime","steps"'
+    cache = _fetch_stanford(tmp_path, {
+        "BBB_1_steps.csv": _csv_text(steps_header, "BBB", _minutes("2024-01-01 12:00", 10, 5)),
+        "BBB_steps_longterm.csv": _csv_text(steps_header, "BBB", _minutes("2024-01-02 12:00", 10, 7)),
+        "BBB_1_hr.csv": _csv_text('"user","datetime","heartrate"', "BBB", []),
+    })
+
+    [user] = load_stanford(cache)
+
+    np.testing.assert_array_equal(user.signals["steps"], [50, 70])
+
+
+def test_fetch_stanford_rejects_a_download_with_the_wrong_checksum(tmp_path):
+    blob = _stanford_zip(tmp_path, {"AAA_hr.csv": ""})
+    cache = tmp_path / "cache"
+
+    with pytest.raises(ValueError, match="checksum"):
+        fetch_stanford(cache, download=lambda url, dest: dest.write_bytes(blob), md5="0" * 32)
+
+    assert not any(cache.iterdir())

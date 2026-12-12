@@ -15,8 +15,8 @@ import sys
 import urllib.request
 import zipfile
 from collections import defaultdict
-from collections.abc import Callable
-from datetime import date
+from collections.abc import Callable, Iterator
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -235,10 +235,136 @@ def _read_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(fh))
 
 
+# Mishra et al. (2020), "Pre-symptomatic detection of COVID-19 from smartwatch
+# data": minute-level heart rate, steps and sleep, mostly Fitbit. The paper
+# names no licence. Dates are shifted for de-identification, so weekdays are
+# not real; clock times are local (people are stillest 00:00-05:00).
+_STANFORD_URL = "https://storage.googleapis.com/gbsc-gcp-project-ipop_public/COVID-19/COVID-19-Wearables.zip"
+STANFORD_MD5 = "ab7ace0f744c2f190373e7ba03eb91fa"  # as published by Google Cloud Storage
+_STANFORD_CSV = "stanford_daily.csv"
+_STANFORD_COLUMNS = ["rhr", "steps", "sleep_hours", "sleep_efficiency", "deep_sleep_min", "rem_sleep_min"]
+_REST_MINUTES = 12  # at rest = no steps in the 12 minutes up to a reading (Mishra et al.)
+_NIGHT_END_HOUR = 6  # the night's RHR uses readings from 00:00 to 05:59
+_MIN_REST_READINGS = 30  # fewer readings at rest than this: no RHR that night
+_EPOCH = datetime(1970, 1, 1)
+
+
+def fetch_stanford(cache: Path, *, download: Downloader = _urlretrieve, md5: str = STANFORD_MD5) -> Path:
+    """Download the Stanford wearables zip (378 MB, 3.6 GB unpacked), check it, and reduce
+    its minute-level data to one row per participant-day. Only that table is kept."""
+    cache = Path(cache)
+    if (cache / _STANFORD_CSV).exists():
+        return cache
+    cache.mkdir(parents=True, exist_ok=True)
+    zpath = cache / "COVID-19-Wearables.zip"
+    try:
+        download(_STANFORD_URL, zpath)
+        if _md5(zpath) != md5:
+            raise ValueError(f"Stanford download does not match its published checksum {md5}")
+        with zipfile.ZipFile(zpath) as z, open(cache / _STANFORD_CSV, "w", newline="") as out:
+            w = csv.writer(out)
+            w.writerow(["user", "date", *_STANFORD_COLUMNS])
+            for user, members in sorted(_stanford_members(z).items()):
+                days = _stanford_days(z, members)
+                for d in sorted(days):
+                    w.writerow([user, d.isoformat(), *("" if np.isnan(v) else v for v in
+                                                       (days[d].get(c, np.nan) for c in _STANFORD_COLUMNS))])
+    finally:
+        zpath.unlink(missing_ok=True)
+    return cache
+
+
+def load_stanford(root: Path) -> list[UserData]:
+    """Load the daily table ``fetch_stanford`` derived. RHR is nightly, at rest (see there)."""
+    by_user: dict[str, dict[date, dict[str, float]]] = defaultdict(dict)
+    for r in _read_csv(Path(root) / _STANFORD_CSV):
+        by_user[r["user"]][date.fromisoformat(r["date"])] = {
+            c: v for c in _STANFORD_COLUMNS if (v := _float(r[c])) is not None
+        }
+    return [_to_user(uid, by_user[pid]) for uid, pid in enumerate(sorted(by_user))]
+
+
+def _stanford_members(z: zipfile.ZipFile) -> dict[str, dict[str, list[str]]]:
+    """Files per participant and kind. Some participants have several recording
+    periods (``X_1_hr.csv``, ``X_hr_longterm.csv``); their rows are merged."""
+    out: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    for name in z.namelist():
+        base = name.rsplit("/", 1)[-1]
+        for kind in ("hr", "steps", "sleep"):
+            if f"_{kind}" in base and base.endswith(".csv"):
+                out[base.split("_")[0]][kind].append(name)
+    return out
+
+
+def _rows(z: zipfile.ZipFile, names: list[str]) -> Iterator[list[str]]:
+    """Fields of every data row; the files are simple enough to split by hand, which
+    matters at 3.6 GB."""
+    for name in names:
+        with z.open(name) as fh:
+            lines = iter(fh)
+            next(lines, None)  # header
+            for line in lines:
+                yield [f.strip('"') for f in line.decode().rstrip().split(",")]
+
+
+def _minute(ts: str) -> int:
+    return int((datetime.fromisoformat(ts[:16]) - _EPOCH).total_seconds()) // 60
+
+
+def _stanford_days(z: zipfile.ZipFile, members: dict[str, list[str]]) -> dict[date, dict[str, float]]:
+    days: dict[date, dict[str, float]] = defaultdict(dict)
+
+    still: set[int] = set()  # minutes recorded with zero steps
+    steps: dict[date, int] = defaultdict(int)
+    for _, ts, n in _rows(z, members["steps"]):
+        steps[date.fromisoformat(ts[:10])] += int(n)
+        if n == "0":
+            still.add(_minute(ts))
+    for d, n in steps.items():
+        days[d]["steps"] = float(n)
+
+    at_rest: dict[date, list[float]] = defaultdict(list)
+    for _, ts, bpm in _rows(z, members["hr"]):
+        if int(ts[11:13]) < _NIGHT_END_HOUR:
+            m = _minute(ts)
+            if all(m - k in still for k in range(_REST_MINUTES)):
+                at_rest[date.fromisoformat(ts[:10])].append(float(bpm))
+    for d, bpms in at_rest.items():
+        if len(bpms) >= _MIN_REST_READINGS:
+            days[d]["rhr"] = float(np.median(bpms))
+
+    _add_stanford_sleep(days, _rows(z, members["sleep"]))
+    return days
+
+
+def _add_stanford_sleep(days: dict[date, dict[str, float]], rows: Iterator[list[str]]) -> None:
+    """Sleep-stage intervals, grouped into the night that ends on each morning.
+
+    Staged logs use wake/light/deep/rem; classic logs use awake/restless/asleep,
+    where Fitbit counts restless as awake. Only fully staged nights get stage minutes.
+    """
+    seconds: dict[date, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+    for _, ts, duration, stage in rows:
+        night = (datetime.fromisoformat(ts) + timedelta(hours=12)).date()  # noon to noon
+        seconds[night][stage] += float(duration)
+    for d, sec in seconds.items():
+        asleep = sec["light"] + sec["deep"] + sec["rem"] + sec["asleep"]
+        awake = sec["wake"] + sec["awake"] + sec["restless"]
+        if asleep == 0:
+            continue
+        row = days[d]
+        row["sleep_hours"] = asleep / 3600
+        row["sleep_efficiency"] = asleep / (asleep + awake)
+        staged = sec["asleep"] == 0 and sec["restless"] == 0 and sec["awake"] == 0
+        row["deep_sleep_min"] = sec["deep"] / 60 if staged else np.nan
+        row["rem_sleep_min"] = sec["rem"] / 60 if staged else np.nan
+
+
 # name -> (fetch into a cache directory, load from it)
 DATASETS: dict[str, tuple[Callable[[Path], Path], Callable[[Path], list[UserData]]]] = {
     "pmdata": (fetch_pmdata, load_pmdata),
     "lifesnaps": (fetch_lifesnaps, load_lifesnaps),
+    "stanford": (fetch_stanford, load_stanford),
 }
 
 
