@@ -166,6 +166,18 @@ grid (σ 0–3 use the schedules above; other values use 80 rounds, ≤ 8 per
 device); `--users` changes the population, and run time grows faster than
 linearly with it.
 
+On the calibrated default (`ppml-hr --tradeoff`, 267 s), errors are larger
+but the picture is the same. The noisier data blurs the effects: the
+calibrated population's built-in effects are 5.75 and 2.30 bpm, and under DP
+sleep debt came out positive on only 4 of 5 seeds at σ = 1 and σ = 3:
+
+| Setting | MAE | × floor | Alcohol (5.75) | Exercise (2.30) |
+|---|---|---|---|---|
+| No DP, 60 rounds | 2.450 [2.427–2.472] | 1.23 [1.22–1.24] | 5.42 [5.07–5.62] | 1.60 [1.32–1.91] |
+| σ = 1, 60 rounds, ≤ 12 | 2.467 [2.424–2.488] | 1.24 [1.22–1.25] | 5.32 [4.82–5.57] | 1.50 [1.26–1.98] |
+| σ = 2, 80 rounds, ≤ 8 | 2.509 [2.483–2.521] | 1.26 [1.25–1.26] | 5.23 [4.75–5.80] | 1.75 [1.45–1.93] |
+| σ = 3, 80 rounds, ≤ 8 | 2.557 [2.514–2.608] | 1.28 [1.25–1.31] | 5.09 [4.51–5.76] | 1.31 [−0.26–2.83] |
+
 ## Real data
 
 Three public datasets, each downloadable without an access request, calibrate
