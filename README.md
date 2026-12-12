@@ -22,7 +22,7 @@ Two techniques are on by default, and a third is one flag away:
 | Layers | Federated learning + secure aggregation | + distributed differential privacy |
 | Operator sees | Public keys, ciphertexts, masked vectors that look random, the summed update, the model | The same, with noise in the sum |
 | Not covered | Inference attacks on the summed updates or the final model ("reverse engineering") | Membership in the service; see "Threat model and limitations" |
-| Accuracy (MAE) | 1.29 bpm | 1.33–1.49 bpm depending on σ |
+| Accuracy (MAE) | 2.43 bpm | 2.47–2.66 bpm depending on σ |
 
 Under the default, raw data and features never leave the device, so the
 server has nothing at rest to protect. Each user's predictions are also made
@@ -35,7 +35,7 @@ keeps outside third parties out.
 An alternative that fits the default goal is **confidential computing**:
 devices encrypt their data to an attested hardware enclave (AWS Nitro
 Enclaves, Azure confidential VMs, GCP Confidential Space) and the model is
-trained centrally inside it. That reaches centralised accuracy (1.22 bpm) but
+trained centrally inside it. That reaches centralised accuracy (2.37 bpm) but
 means trusting the hardware vendor and the cloud provider. It is not built
 here.
 
@@ -44,14 +44,15 @@ here.
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest                         # 24 tests, ~6s
+.venv/bin/pytest                         # 53 tests, ~20s
 .venv/bin/ppml-hr --compare --show-transcript   # default threat model, ~1 min
 ```
 
 Useful flags: `--noise 1` (add differential privacy),
 `--noise 2 --rounds 80 --max-rounds-per-device 8` (stronger DP),
 `--max-colluders`, `--dropout 0.2` (flakier devices), `--users`,
-`--sampling-rate`, `--clip`.
+`--sampling-rate`, `--clip`, `--generator literature` (the original
+hand-set synthetic users), `--dataset pmdata` (real users; see "Real data").
 
 ## The prediction task
 
@@ -61,7 +62,14 @@ stages, respiratory rate, skin temperature, SpO2, steps, active energy,
 vigorous-exercise minutes, and a self-tagged alcohol flag. Built-in effects,
 whose size varies per person: alcohol and hard workouts raise that night's RHR,
 sleep debt raises it, illness shows up in temperature/respiration a day
-before RHR, fitness drifts the baseline, and about 5% of days are missing.
+before RHR, fitness drifts the baseline, and some days are missing.
+
+By default the generator is **calibrated to three public datasets** (see "Real
+data"): RHR baselines and night-to-night dynamics, sleep, steps, missing days
+and the size of the behavioural effects are fitted to real users. Settings no
+dataset records, such as the alcohol effect, keep their values from the
+physiology literature. `--generator literature` restores the original
+hand-set values.
 
 `features.py` (on device) turns each day into 17 features. RHR and HRV are
 expressed relative to the user's own 28-day baseline, and the model predicts
@@ -74,17 +82,22 @@ The model is a 17→32→1 MLP (609 parameters) in plain numpy.
 
 ## Results (default run, `ppml-hr --compare`)
 
-Mean absolute error on each user's most recent 20% of days, in bpm:
+Mean absolute error on each user's most recent 20% of days, in bpm, for
+synthetic users calibrated to the real datasets (the default) and for the
+original hand-set generator (`--generator literature`):
 
-| Predictor | MAE |
-|---|---|
-| "Tomorrow = today" | 2.01 |
-| "Tomorrow = my 28-day average" | 1.91 |
-| **Federated + secure aggregation (default, 60 rounds)** | **1.29** |
-| + DP, σ = 1, 60 rounds, ≤ 12 rounds per device | 1.33 |
-| + DP, σ = 2, 80 rounds, ≤ 8 rounds per device | 1.39 |
-| + DP, σ = 3, 80 rounds, ≤ 8 rounds per device | 1.49 |
-| Centralised, non-private (pools everyone's raw data; reference only) | 1.22 |
+| Predictor | Calibrated | Hand-set |
+|---|---|---|
+| "Tomorrow = today" | 3.39 | 2.01 |
+| "Tomorrow = my 28-day average" | 3.03 | 1.91 |
+| **Federated + secure aggregation (default, 60 rounds)** | **2.43** | **1.29** |
+| + DP, σ = 1, 60 rounds, ≤ 12 rounds per device | 2.47 | 1.33 |
+| + DP, σ = 2, 80 rounds, ≤ 8 rounds per device | 2.64 | 1.39 |
+| + DP, σ = 3, 80 rounds, ≤ 8 rounds per device | 2.66 | 1.49 |
+| Centralised, non-private (pools everyone's raw data; reference only) | 2.37 | 1.22 |
+
+Calibrated users are much noisier, as real users are: their RHR varies more
+from night to night and about 27% of their days are missing.
 
 The privacy those DP settings buy (δ = 1e-5, at most 3 colluding devices):
 
@@ -102,6 +115,82 @@ across more people.
 
 The evaluation is itself federated: each device scores the model on its own
 held-out days and only the error *sums* go through secure aggregation.
+
+## Real data
+
+Three public datasets, each downloadable without an access request, calibrate
+the generator and serve as evaluation targets. Raw data is fetched into the
+gitignored `data/` folder and never committed; `src/ppml_hr/presets/` holds
+only the settings fitted to each.
+
+| Dataset | Device | Users with RHR | Nights | Nightly RHR used | Signals it lacks |
+|---|---|---|---|---|---|
+| PMData | Fitbit Versa 2 | 16 | 1,828 | per-night value in `sleep_score.csv` | HRV, breathing, skin temp., SpO2, active energy, alcohol |
+| LifeSnaps | Fitbit Sense | 43 of 71 | 2,444 | `nremhr`: mean heart rate in non-REM sleep | sleep stages, active energy, alcohol |
+| Stanford COVID-19 wearables | mostly Fitbit | 117 of 118 | 8,897 | derived: median heart rate 00:00–05:59 after 12 minutes without steps (Mishra et al.) | HRV, breathing, skin temp., SpO2, active energy, vigorous minutes, alcohol; sleep for 32 users only |
+
+Fitbit's own daily "resting heart rate" is a smoothed estimate that barely
+moves from one day to the next, so each loader uses a nightly reading.
+
+```sh
+python -m ppml_hr.datasets fetch pmdata      # also lifesnaps (615 MB), stanford (378 MB)
+ppml-hr --dataset pmdata --compare           # train and score on the real users
+ppml-hr --dataset pmdata --sim-to-real       # train on synthetic users, score on real ones
+python -m ppml_hr.calibrate pmdata           # refit that dataset's preset
+```
+
+On a real dataset, every device joins every round, the minimum round size is
+half the users, and without DP there is no participation cap. Fetches check
+each download against its published checksum or pinned revision.
+
+**Training and testing on real users** (MAE in bpm on each user's most recent
+20% of nights, no DP, mean of seeds 0–2):
+
+| | PMData | LifeSnaps | Stanford |
+|---|---|---|---|
+| "Tomorrow = today" | **0.87** | 3.85 | 3.87 |
+| "Tomorrow = my 28-day average" | 1.77 | **3.30** | 3.27 |
+| Federated + secure aggregation | 0.99 | 3.32 | **3.16** |
+| Centralised, non-private | 0.94–1.81 | 3.47–3.57 | 3.17–3.23 |
+
+Only on Stanford, the one dataset with over 100 users, does the model beat
+both naive predictors. PMData's nightly RHR drifts like a random walk, so
+"tomorrow = today" is hard to beat; LifeSnaps' `nremhr` is noisy and
+mean-reverting, so the 28-day average is.
+
+**Training on synthetic users, testing on real ones** (`--sim-to-real`; MAE on
+the same held-out real nights, mean of seeds 0–2):
+
+| Trained on | PMData | LifeSnaps | Stanford |
+|---|---|---|---|
+| the real users | 0.99 | 3.32 | 3.16 |
+| synthetic users calibrated to the dataset | **1.55** | 3.52 | 3.25 |
+| hand-set synthetic users | 2.03 | **3.36** | **3.21** |
+
+Calibration halves PMData's gap to real-data training, but on LifeSnaps and
+Stanford the calibrated model does slightly worse than the hand-set one
+(within seed-to-seed variation for LifeSnaps: 3.35 to 3.68). Matching summary
+statistics does not guarantee matching predictive relationships: one
+untested explanation is that the calibrated populations carry stronger
+behavioural effects (`effect_scale` 1.1 and 1.4), including an alcohol effect
+whose cause these datasets cannot show.
+
+**How calibration works.** `calibrate.py` uses indirect inference: it
+computes summary statistics of the real users (spread of personal RHR
+levels, night-to-night persistence and variation of RHR, how much RHR rises
+with sleep debt, sleep and step distributions, missing days), generates a
+synthetic population, computes the same statistics, and nudges each setting
+until they match. Every statistic matches except PMData's RHR persistence
+(0.85 real, 0.53 at best): its nights are steadier than the generator's
+structure allows. Each preset records every statistic's real and synthetic
+value. The sleep-debt slope that sets `effect_scale` is noisy (about ±0.15
+between samples of 200 users), so that setting is only roughly identified,
+more loosely for small datasets. The default synthetic population draws
+users from all three presets in proportion to their real user counts.
+
+Caveats: Stanford's dates are shifted for de-identification, so its weekdays
+are not real. PMData is licensed for non-commercial use only. The Stanford
+data has no stated licence; its preset holds only fitted summary values.
 
 ## How a training round works
 
@@ -204,6 +293,9 @@ Both numbers are printed at the end of every run.
 ```
 src/ppml_hr/
   data.py      synthetic wearable data generator
+  datasets.py  fetch and load the public datasets as users
+  calibrate.py fit the generator to a dataset; presets; pooled population
+  presets/     fitted settings per dataset (summary values, no raw data)
   features.py  on-device features, public normalisation constants
   model.py     numpy MLP over a flat parameter vector
   crypto.py    X25519, HKDF, AES-CTR PRG, AES-GCM, Shamir sharing
@@ -228,6 +320,14 @@ tests/         crypto/secagg/DP properties; learning and transcript checks
   what ε buys in practice.
 
 ### References
+
+Datasets:
+
+- Thambawita et al., *PMData: a sports logging dataset*, MMSys 2020 (CC BY-NC 4.0)
+- Yfantidou et al., *LifeSnaps, a 4-month multi-modal dataset capturing unobtrusive snapshots of our lives in the wild*, Scientific Data 9:663, 2022 (CC BY 4.0)
+- Mishra et al., *Pre-symptomatic detection of COVID-19 from smartwatch data*, Nature Biomedical Engineering 4:1208, 2020 (no licence stated)
+
+Methods:
 
 - Bonawitz et al., *Practical Secure Aggregation for Privacy-Preserving Machine Learning*, CCS 2017
 - McMahan et al., *Learning Differentially Private Recurrent Language Models*, ICLR 2018
