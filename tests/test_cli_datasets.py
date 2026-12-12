@@ -107,3 +107,12 @@ def test_with_dp_on_a_real_dataset_no_round_is_run_after_every_device_hits_its_c
     out = capsys.readouterr().out
     assert "only 0 devices" not in out
     assert re.search(r"\((\d+) rounds, q=1\.0\)", out).group(1) == "12"
+
+
+def test_ground_truth_modes_refuse_a_real_dataset(tmp_path, capsys):
+    import pytest
+
+    for flag in ("--verify", "--tradeoff"):
+        with pytest.raises(SystemExit):
+            main(["--dataset", "pmdata", "--data-dir", str(tmp_path), flag])
+        assert f"{flag} needs synthetic data" in capsys.readouterr().err
