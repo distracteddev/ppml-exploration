@@ -44,7 +44,7 @@ here.
 ```sh
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
-.venv/bin/pytest                         # 53 tests, ~20s
+.venv/bin/pytest                         # 54 tests, ~20s
 .venv/bin/ppml-hr --compare --show-transcript   # default threat model, ~1 min
 ```
 
