@@ -139,3 +139,53 @@ def test_tradeoff_refuses_to_sample_every_device(capsys):
     with pytest.raises(SystemExit):
         main(["--tradeoff", "--sampling-rate", "1"])
     assert "--sampling-rate" in capsys.readouterr().err
+
+
+def _write_as_stanford(root: Path) -> None:
+    # Includes a night the loader must drop (far above the median), so the test
+    # also shows that cleaning runs on data loaded from JSON.
+    lines = ["user,date,rhr,steps,sleep_hours,sleep_efficiency,deep_sleep_min,rem_sleep_min"]
+    for d in range(40):
+        rhr = 140.0 if d == 20 else 60.0 + d % 5
+        sleep = "7.5,0.9,80,95" if d % 3 else ",,,"
+        lines.append(f"AAA,{date(2024, 1, 1) + timedelta(d)},{rhr},{4000 + 10 * d},{sleep}")
+    (root / "stanford_daily.csv").write_text("\n".join(lines) + "\n")
+
+
+def test_each_dataset_loads_the_same_from_its_exported_json(tmp_path):
+    from ppml_hr.datasets import DATASETS, export_daily, load_daily
+
+    writers = {"pmdata": lambda r: _write_as_pmdata(r, 4, 50), "lifesnaps": lambda r: _write_as_lifesnaps(r, 4, 50),
+               "stanford": _write_as_stanford}
+    for name, write in writers.items():
+        root = tmp_path / name
+        root.mkdir()
+        write(root)
+        path = tmp_path / f"{name}.json"
+
+        export_daily(name, root, path)
+
+        from_source, from_json = DATASETS[name][1](root), load_daily(name, path)
+        assert len(from_json) == len(from_source) > 0
+        for a, b in zip(from_source, from_json):
+            assert (a.user_id, a.start_weekday) == (b.user_id, b.start_weekday)
+            for k in a.signals:
+                np.testing.assert_array_equal(a.signals[k], b.signals[k], err_msg=f"{name} {k}")
+
+
+def test_the_real_datasets_are_committed_and_used_without_a_download(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)  # no data/ folder here: nothing fetched
+
+    main(["--dataset", "pmdata", "--rounds", "1", "--eval-every", "1"])
+
+    assert "Loaded pmdata: 16 users with RHR" in capsys.readouterr().out
+
+
+def test_each_committed_dataset_has_the_users_the_readme_reports():
+    from ppml_hr.datasets import load_daily
+
+    # README, "Real data": users with RHR, of all participants.
+    for name, with_rhr, total in (("pmdata", 16, 16), ("lifesnaps", 43, 71), ("stanford", 117, 118)):
+        users = load_daily(name)
+        assert len(users) == total
+        assert sum(np.isfinite(u.signals["rhr"]).any() for u in users) == with_rhr

@@ -26,7 +26,7 @@ from . import model
 from .client import Device
 from .calibrate import PRESETS_DIR, load_preset, pooled_population
 from .data import GeneratorSettings, UserData, generate_population
-from .datasets import DATASETS
+from .datasets import DATASETS, load_dataset
 from .features import to_bpm
 from .secagg import KeyAdvert, UnmaskResponse
 from .server import Coordinator, FedConfig
@@ -96,12 +96,8 @@ def _load_users(a: argparse.Namespace) -> list[UserData]:
         population, how = _synthetic(a)
         print(f"Generating {a.users} synthetic users x {a.days} days ({how}); each device builds its own features...")
         return population(seed=a.seed)
-    root = a.data_dir or Path("data") / a.dataset
-    if not root.is_dir():
-        raise SystemExit(f"{root} not found; fetch it first: python -m ppml_hr.datasets fetch {a.dataset}")
     # A user with no RHR at all can neither train nor be scored on next-day RHR.
-    _, load = DATASETS[a.dataset]
-    users = [u for u in load(root) if np.isfinite(u.signals["rhr"]).any()]
+    users = [u for u in load_dataset(a.dataset, a.data_dir) if np.isfinite(u.signals["rhr"]).any()]
     n_days = sum(int(np.isfinite(u.signals["rhr"]).sum()) for u in users)
     print(f"Loaded {a.dataset}: {len(users)} users with RHR, {n_days} days in all; each device builds its own features...")
     return users
@@ -175,7 +171,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--generator", choices=("pooled", "literature", *DATASETS), default="pooled",
                     help="synthetic users' settings: calibrated to all real datasets (default), "
                     "the original hand-set values, or one dataset's preset")
-    ap.add_argument("--data-dir", type=Path, help="where the dataset was fetched (default: data/<dataset>)")
+    ap.add_argument("--data-dir", type=Path, help="a fetched copy of the dataset (default: the copy committed in real_data/)")
     ap.add_argument("--users", type=int, default=None, help="synthetic only; default 500, 1000 with --tradeoff")
     ap.add_argument("--days", type=int, default=240, help="synthetic only")
     ap.add_argument("--rounds", type=int, default=60)
