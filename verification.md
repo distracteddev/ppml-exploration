@@ -14,7 +14,7 @@ This document lists the checks that exist today, what each one shows, and how to
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev]'
 
-.venv/bin/pytest                        # fast suite, ~35s; skips slow tests
+.venv/bin/pytest                        # fast suite, ~45s; skips slow tests
 .venv/bin/pytest -m slow                # default-size learning verification, ~45s
 .venv/bin/pytest tests/test_verification.py   # just the ground-truth checks (fast ones)
 .venv/bin/ppml-hr --compare --verify    # full run with the verification report, ~1 min

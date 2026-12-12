@@ -116,3 +116,26 @@ def test_ground_truth_modes_refuse_a_real_dataset(tmp_path, capsys):
         with pytest.raises(SystemExit):
             main(["--dataset", "pmdata", "--data-dir", str(tmp_path), flag])
         assert f"{flag} needs synthetic data" in capsys.readouterr().err
+
+
+def test_with_dp_only_the_real_users_stop_at_the_cap_in_sim_to_real(tmp_path, capsys):
+    # Synthetic training samples a fraction of devices per round, so the cap never
+    # binds it; cutting its rounds to the real users' 12 would only weaken it.
+    _write_as_pmdata(tmp_path, n_users=10, n_days=60)
+
+    main(["--dataset", "pmdata", "--data-dir", str(tmp_path), "--sim-to-real", "--noise", "1",
+          "--users", "200", "--days", "60", "--rounds", "14"])
+
+    rounds = dict(re.findall(r"trained on (.+?):\s+MAE [\d.]+\s+\((\d+) rounds\)", capsys.readouterr().out))
+    assert rounds == {"the real users": "12", "synthetic users calibrated to pmdata": "14",
+                      "hand-set synthetic users": "14"}
+
+
+def test_tradeoff_refuses_to_sample_every_device(capsys):
+    # Its schedules cap each device at 8 or 12 rounds; with every device in every
+    # round, the later rounds would abort yet still be charged to the budget.
+    import pytest
+
+    with pytest.raises(SystemExit):
+        main(["--tradeoff", "--sampling-rate", "1"])
+    assert "--sampling-rate" in capsys.readouterr().err

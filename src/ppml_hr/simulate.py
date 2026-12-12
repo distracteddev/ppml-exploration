@@ -118,12 +118,12 @@ def _fill_population_defaults(a: argparse.Namespace, n_users: int) -> None:
         a.min_participants = max(n_users // 2, a.max_colluders + 2) if small else 20
     if a.max_rounds_per_device is None:
         a.max_rounds_per_device = a.rounds if small and a.noise == 0 else 12
-    if a.sampling_rate >= 1.0 and a.rounds > a.max_rounds_per_device:
-        # Every device joins every round, so after the cap no round can go ahead,
-        # yet each would still be charged to the privacy budget.
-        print(f"Every device joins every round, so training stops at the participation cap: "
-              f"{a.max_rounds_per_device} rounds, not {a.rounds}.")
-        a.rounds = a.max_rounds_per_device
+
+
+def _rounds(a: argparse.Namespace, cfg: FedConfig) -> int:
+    """--rounds, unless every device joins every round: then after the cap no round
+    can go ahead, yet each would still be charged to the privacy budget."""
+    return min(a.rounds, cfg.max_rounds_per_device) if cfg.sampling_rate >= 1.0 else a.rounds
 
 
 def _sim_to_real(a: argparse.Namespace, real_cfg: FedConfig, real: list[Device]) -> None:
@@ -154,18 +154,19 @@ def _sim_to_real(a: argparse.Namespace, real_cfg: FedConfig, real: list[Device])
     results = []
     for label, devices, cfg in runs:
         coord = Coordinator(devices, cfg)
-        for r in range(1, a.rounds + 1):
+        rounds = _rounds(a, cfg)
+        for r in range(1, rounds + 1):
             coord.train_round(r)
         scorer = Coordinator(real, real_cfg)
         scorer.params = coord.params
-        results.append((label, scorer.evaluate()))
+        results.append((label, rounds, scorer.evaluate()))
 
-    ev = results[0][1]
+    ev = results[0][2]
     print(f"Models scored on {ev.n} held-out real nights (MAE, bpm):")
     print(f"  tomorrow = today:                              {ev.mae_persistence:.3f}")
     print(f"  tomorrow = my 28-day mean:                     {ev.mae_baseline:.3f}")
-    for label, ev in results:
-        print(f"  trained on {label + ':':37s} MAE {ev.mae_model:.3f}")
+    for label, rounds, ev in results:
+        print(f"  trained on {label + ':':37s} MAE {ev.mae_model:.3f}  ({rounds} rounds)")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -246,6 +247,10 @@ def main(argv: list[str] | None = None) -> None:
             ap.error(f"--sigmas must be finite and >= 0, not {a.sigmas!r}")
         if a.seeds < 1:
             ap.error("--seeds must be at least 1")
+        if cfg.sampling_rate >= 1.0:
+            # Its schedules cap each device below their round counts, so with every
+            # device in every round the later rounds would abort yet still be charged.
+            ap.error("--tradeoff needs --sampling-rate below 1")
         population, how = _synthetic(a)
         print(f"Training {len(sigmas)} settings x {a.seeds} seeds on {a.users} users x {a.days} days ({how}), in parallel...")
         rows = tradeoff(sigmas, a.seeds, population, base=cfg)
@@ -271,10 +276,14 @@ def main(argv: list[str] | None = None) -> None:
     def eps_col(e: float) -> str:
         return f"{e:8.2f}" if cfg.dp_enabled else f"{'-':>8}"
 
-    for r in range(1, a.rounds + 1):
+    rounds = _rounds(a, cfg)
+    if rounds < a.rounds:
+        print(f"Every device joins every round, so training stops at the participation cap: "
+              f"{rounds} rounds, not {a.rounds}.")
+    for r in range(1, rounds + 1):
         log = coord.train_round(r)
         mae = ""
-        if r % a.eval_every == 0 or r == a.rounds:
+        if r % a.eval_every == 0 or r == rounds:
             mae = f"{coord.evaluate().mae_model:6.3f}"
         if log.status != "ok":
             print(f"{r:5d} {log.sampled:7d} {'-':>8} {'-':>8} {eps_col(log.epsilon)} {mae}  ({log.status})")

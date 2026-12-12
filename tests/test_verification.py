@@ -221,3 +221,7 @@ def test_the_built_in_effects_are_scaled_like_the_population_that_was_generated(
         assert effects["alcohol tonight"] == pytest.approx(4.5 * scale)
         assert effects["1 h vigorous exercise"] == pytest.approx(1.8 * scale)
         assert effects["+1 h sleep debt"] is None
+        # Independently of verify.py: the sensitivities the generator actually drew.
+        many = generate_population(4000, n_days=2, seed=1, **kw)
+        assert effects["alcohol tonight"] == pytest.approx(np.mean([u.truth.sens_alcohol for u in many]), rel=0.02)
+        assert effects["1 h vigorous exercise"] == pytest.approx(60 * np.mean([u.truth.sens_load for u in many]), rel=0.02)
