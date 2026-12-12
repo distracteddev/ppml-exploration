@@ -54,7 +54,7 @@ python3 -m venv .venv
 Useful flags: `--noise 1` (add differential privacy),
 `--noise 2 --rounds 80 --max-rounds-per-device 8` (stronger DP),
 `--max-colluders`, `--dropout 0.2` (flakier devices), `--users`,
-`--sampling-rate`, `--clip`.
+`--sampling-rate`, `--clip`; with `--tradeoff`, `--sigmas 0,1,2` and `--seeds 5`.
 
 ## The prediction task
 
@@ -125,23 +125,29 @@ held-out days and only the error *sums* go through secure aggregation.
 
 ### Choosing a DP setting: `ppml-hr --tradeoff`
 
-One run is too noisy to choose between settings: at 500 users the MAE moves
-about 0.02 bpm from seed to seed, half the cost of σ = 1. `--tradeoff` trains
-each setting on the same 1000-user population for each of 5 seeds and reports
-mean [min to max]. Measured (288 s on 12 cores):
+The MAE cost of light DP is about the size of the seed-to-seed spread, so one
+run cannot choose between settings. `--tradeoff` trains each setting on the
+same 1000-user population for each of 5 seeds and reports mean [min to max],
+which shows whether two settings actually differ. Measured (288 s on 12 cores;
+DP noise comes from OS entropy, so a rerun reproduces the no-DP row exactly and
+the DP rows only approximately):
 
 | Setting | ε holders | ε operator | MAE | × floor | Alcohol (4.50) | Exercise (1.80) | Sleep debt, illness > 0 |
 |---|---|---|---|---|---|---|---|
-| No DP, 60 rounds | – | – | 1.293 [1.264–1.323] | 1.40 | 4.46 [4.21–4.60] | 1.55 [1.25–2.00] | 5/5, 5/5 |
-| σ = 1, 60 rounds, ≤ 12 | 6.61 | 22.13 | 1.315 [1.281–1.363] | 1.43 | 4.42 [4.25–4.55] | 1.51 [1.09–2.08] | 5/5, 5/5 |
-| σ = 2, 80 rounds, ≤ 8 | 2.31 | 7.09 | 1.329 [1.314–1.345] | 1.44 | 4.23 [4.08–4.45] | 1.33 [0.76–2.27] | 5/5, 5/5 |
-| σ = 3, 80 rounds, ≤ 8 | 1.36 | 4.43 | 1.377 [1.331–1.421] | 1.49 | 4.45 [4.32–4.63] | 1.63 [0.96–2.55] | 5/5, 5/5 |
+| No DP, 60 rounds | – | – | 1.293 [1.264–1.323] | 1.40 [1.37–1.42] | 4.46 [4.21–4.60] | 1.55 [1.25–2.00] | 5/5, 5/5 |
+| σ = 1, 60 rounds, ≤ 12 | 6.61 | 22.13 | 1.315 [1.281–1.363] | 1.43 [1.39–1.47] | 4.42 [4.25–4.55] | 1.51 [1.09–2.08] | 5/5, 5/5 |
+| σ = 2, 80 rounds, ≤ 8 | 2.31 | 7.09 | 1.329 [1.314–1.345] | 1.44 [1.42–1.46] | 4.23 [4.08–4.45] | 1.33 [0.76–2.27] | 5/5, 5/5 |
+| σ = 3, 80 rounds, ≤ 8 | 1.36 | 4.43 | 1.377 [1.331–1.421] | 1.49 [1.46–1.53] | 4.45 [4.32–4.63] | 1.63 [0.96–2.55] | 5/5, 5/5 |
 
-At this size DP up to σ = 2 costs under 0.04 bpm, inside the seed-to-seed
-spread, and every setting still learns the built-in effects; σ = 3 is the
-first setting whose cost stands clear of the spread. The exercise effect is
-too noisy to separate settings. `--sigmas` and `--seeds` change the grid;
-`--users` the population (run time grows faster than linearly with it).
+At this size DP up to σ = 2 costs under 0.04 bpm, inside the no-DP row's own
+0.06 bpm spread, so these runs cannot tell no DP, σ = 1 and σ = 2 apart; σ = 3
+is the first setting whose cost stands clear of the spread. Every setting
+recovers the alcohol effect and gets sleep debt and illness right on every
+seed. The exercise effect is too noisy to compare settings: under DP it fell
+below half its built-in size on some seeds. `--sigmas` and `--seeds` change the
+grid (σ 0–3 use the schedules above; other values use 80 rounds, ≤ 8 per
+device); `--users` changes the population, and run time grows faster than
+linearly with it.
 
 ## How a training round works
 
@@ -254,7 +260,7 @@ src/ppml_hr/
   simulate.py  CLI
   verify.py    simulation-only checks against the generator's ground truth
   tradeoff.py  sweep of DP settings over seeds, scored with verify.py
-tests/         crypto/secagg/DP properties; learning and transcript checks
+tests/         crypto/secagg/DP properties; learning, transcript and trade-off sweep checks
 verification.md  what each test layer verifies and how to run it
 ```
 

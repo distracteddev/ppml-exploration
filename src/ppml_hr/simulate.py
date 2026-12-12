@@ -100,12 +100,13 @@ def main(argv: list[str] | None = None) -> None:
                     help="sweep DP settings over several seeds and compare privacy with accuracy "
                          "(uses each sigma's own rounds and per-device cap, seeds 0..N-1 and --sigmas; "
                          "--rounds, --max-rounds-per-device, --noise, --seed and --eval-every are ignored)")
-    ap.add_argument("--sigmas", default="0,1,2,3", help="with --tradeoff: noise multipliers to compare (0 = no DP)")
+    ap.add_argument("--sigmas", default="0,1,2,3", help="with --tradeoff: noise multipliers to compare (0 = no DP); 0-3 use the README's "
+                         "schedules, any other value 80 rounds with at most 8 per device")
     ap.add_argument("--seeds", type=int, default=5, help="with --tradeoff: seeds per setting, 0..N-1")
     a = ap.parse_args(argv)
     if a.users is None:
-        # The sweep defaults to a larger population: at 500 users seed-to-seed
-        # MAE noise is about half the cost of sigma = 1, too close to compare settings.
+        # The sweep defaults to a larger population, where DP noise is shared across
+        # more devices; even so, its seed-to-seed spread decides what it can resolve.
         a.users = 1000 if a.tradeoff else 500
     if a.tradeoff:
         for flag in ("verify", "compare", "show_transcript"):

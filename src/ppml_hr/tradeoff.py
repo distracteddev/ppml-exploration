@@ -1,9 +1,10 @@
 """The privacy/utility trade-off: one population trained at several DP settings, over several seeds.
 
 Simulation-only, like ``verify``: it scores each model against the
-generator's ground truth. One run is too noisy to choose a setting from
-(seed-to-seed MAE spread is about half the cost of sigma = 1 at 500 users),
-so every setting is trained on several seeds and reported as mean and range.
+generator's ground truth. The MAE cost of light DP is about the size of the
+seed-to-seed spread, so one run cannot choose a setting: every setting is
+trained on several seeds and reported as mean and range, which shows
+whether two settings actually differ.
 """
 
 from __future__ import annotations
