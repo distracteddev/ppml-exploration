@@ -9,7 +9,6 @@ so every setting is trained on several seeds and reported as mean and range.
 from __future__ import annotations
 
 import dataclasses
-import os
 from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -84,41 +83,49 @@ def tradeoff(sigmas: Sequence[float], seeds: int, population: Callable[..., list
     worker process, so it must be picklable (a module-level function or a
     ``functools.partial`` of one).
     """
+    if not sigmas or seeds < 1:
+        raise ValueError("a sweep needs at least one sigma and at least one seed")
     settings = [setting_for(s) for s in sigmas]
     jobs = [(st, k) for st in settings for k in range(seeds)]
-    with ProcessPoolExecutor(processes or os.cpu_count()) as pool:
+    # None lets the executor pick its own size, which respects platform limits (61 workers on Windows).
+    with ProcessPoolExecutor(processes) as pool:
         futures = [pool.submit(_run, st, k, population, base) for st, k in jobs]
         runs = [f.result() for f in futures]
     return [Row(st, tuple(runs[i * seeds:(i + 1) * seeds])) for i, st in enumerate(settings)]
 
 
 def _mean_range(xs: Sequence[float], fmt: str) -> str:
-    return f"{sum(xs) / len(xs):{fmt}} [{min(xs):{fmt}}-{max(xs):{fmt}}]"
+    # " to ", not "-": effects can be negative, and "-1.25--0.50" is hard to read.
+    return f"{sum(xs) / len(xs):{fmt}} [{min(xs):{fmt}} to {max(xs):{fmt}}]"
 
 
 def format_table(rows: Sequence[Row], title: str) -> str:
-    """One line per setting: both epsilons, then mean [min-max] across seeds of each score."""
+    """One line per setting: both epsilons, then mean [min to max] across seeds of each score."""
     n = len(rows[0].runs)
-    width = {name: max(len(name), 16) for name, _, _ in REPORTED_EFFECTS}
-    lines = [f"=== {title} ===",
-             "  mean [min-max] over seeds. Effects in bpm; for the last two, the seeds where the effect is positive.",
-             f"  {'setting':26s} {'eps hold':>8} {'eps oper':>8}  {'MAE (bpm)':19s}  {'x noise floor':16s}"
-             + "".join(f"  {name:{width[name]}s}" for name, _, _ in REPORTED_EFFECTS),
-             f"  {'built into the data':26s} {'':17s}  {'':19s}  {'':16s}"
-             + "".join(f"  {f'{want:.2f}' if want is not None else '> 0':{width[name]}s}"
-                       for name, _, want in REPORTED_EFFECTS).rstrip()]
+    header = ["setting", "eps hold", "eps oper", "MAE (bpm)", "x noise floor", *(name for name, _, _ in REPORTED_EFFECTS)]
+    built_in = ["built into the data", "", "", "", "",
+                *(f"{want:.2f}" if want is not None else "> 0" for _, _, want in REPORTED_EFFECTS)]
+    body = []
     for row in rows:
         st, runs = row.setting, row.runs
-        label = (f"no DP, {st.rounds} rounds" if st.sigma == 0
-                 else f"sigma {st.sigma:g}, {st.rounds} rounds, <= {st.max_rounds_per_device}")
-        eps = (f"{'-':>8} {'-':>8}" if st.sigma == 0
-               else f"{row.release_epsilon:8.2f} {row.operator_epsilon:8.2f}")
-        line = (f"  {label:26s} {eps}  {_mean_range([r.mae for r in runs], '.3f'):19s}"
-                f"  {_mean_range([r.floor_ratio for r in runs], '.2f'):16s}")
+        dp = st.sigma != 0
+        cells = [f"no DP, {st.rounds} rounds" if not dp else f"sigma {st.sigma:g}, {st.rounds} rounds, <= {st.max_rounds_per_device}",
+                 f"{row.release_epsilon:.2f}" if dp else "-", f"{row.operator_epsilon:.2f}" if dp else "-",
+                 _mean_range([r.mae for r in runs], ".3f"), _mean_range([r.floor_ratio for r in runs], ".2f")]
         for name, _, want in REPORTED_EFFECTS:
-            cell = (_mean_range([r.effects[name] for r in runs], '.2f') if want is not None
-                    else f"{sum(r.effects[name] > 0 for r in runs)}/{n}")
-            line += f"  {cell:{width[name]}s}"
-        lines.append(line.rstrip())
-    lines.append("  DP noise comes from OS entropy, so DP rows vary slightly between invocations.")
+            cells.append(_mean_range([r.effects[name] for r in runs], ".2f") if want is not None
+                         else f"{sum(r.effects[name] > 0 for r in runs)}/{n}")
+        body.append(cells)
+    # Size every column to its widest cell so off-grid labels and negative ranges cannot shift the rest.
+    widths = [max(len(line[i]) for line in (header, built_in, *body)) for i in range(len(header))]
+    numeric = {1, 2}  # epsilons read best right-aligned
+
+    def fmt(cells: list[str]) -> str:
+        return "  " + "  ".join(c.rjust(w) if i in numeric else c.ljust(w)
+                                for i, (c, w) in enumerate(zip(cells, widths))).rstrip()
+
+    lines = [f"=== {title} ===",
+             "  mean [min to max] over seeds. Effects in bpm; for the last two, the seeds where the effect is positive.",
+             fmt(header), fmt(built_in), *(fmt(c) for c in body),
+             "  DP noise comes from OS entropy, so DP rows vary slightly between invocations."]
     return "\n".join(lines)

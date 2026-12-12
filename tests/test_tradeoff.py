@@ -12,7 +12,7 @@ from ppml_hr.client import Device
 from ppml_hr.data import generate_population
 from ppml_hr.server import Coordinator, FedConfig
 from ppml_hr.simulate import main
-from ppml_hr.tradeoff import tradeoff
+from ppml_hr.tradeoff import Row, Run, format_table, setting_for, tradeoff
 from ppml_hr.verify import REPORTED_EFFECTS, effect_bpm, noise_floor_mae
 
 # Small enough to run in seconds; sampling and the participation floor are
@@ -89,3 +89,32 @@ def test_cli_tradeoff_refuses_flags_that_belong_to_a_single_run(other, capsys):
     with pytest.raises(SystemExit):
         main(["--tradeoff", other])
     assert f"--tradeoff cannot be combined with {other}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("sigmas", ["0,1,-1", "nan", "inf"])
+def test_cli_tradeoff_rejects_unusable_sigmas_before_training(sigmas, capsys):
+    with pytest.raises(SystemExit):
+        main(["--tradeoff", "--sigmas", sigmas, "--seeds", "1", *SMALL_CLI])
+    captured = capsys.readouterr()
+    assert "--sigmas must be finite and >= 0" in captured.err
+    assert "Training" not in captured.out
+
+
+@pytest.mark.parametrize("sigmas, seeds", [([], 2), ([0], 0)])
+def test_tradeoff_rejects_an_empty_sweep(sigmas, seeds):
+    with pytest.raises(ValueError):
+        tradeoff(sigmas=sigmas, seeds=seeds, population=SMALL, base=SMALL_CFG)
+
+
+def test_table_columns_stay_aligned_for_long_labels_and_negative_effects():
+    def run(seed, effect):
+        return Run(seed, 1.3, 1.4, {name: effect for name, _, _ in REPORTED_EFFECTS}, math.inf, math.inf)
+
+    rows = [Row(setting_for(1), (run(0, 1.0), run(1, 2.0))),
+            Row(setting_for(0.25), (run(0, -1.25), run(1, -0.5)))]
+    table = format_table(rows, "t").splitlines()
+    one, quarter = table[-3], table[-2]
+    # Every column starts at the same offset in both rows: the MAE column and each effect column.
+    starts = lambda line: [i for i in range(1, len(line)) if line[i - 1] == " " and line[i - 2:i] == "  " and line[i] != " "]
+    assert starts(one) == starts(quarter)
+    assert "-0.88 [-1.25 to -0.50]" in quarter

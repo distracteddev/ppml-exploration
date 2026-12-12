@@ -128,7 +128,7 @@ held-out days and only the error *sums* go through secure aggregation.
 One run is too noisy to choose between settings: at 500 users the MAE moves
 about 0.02 bpm from seed to seed, half the cost of σ = 1. `--tradeoff` trains
 each setting on the same 1000-user population for each of 5 seeds and reports
-mean [min-max]. Measured (288 s on 12 cores):
+mean [min to max]. Measured (288 s on 12 cores):
 
 | Setting | ε holders | ε operator | MAE | × floor | Alcohol (4.50) | Exercise (1.80) | Sleep debt, illness > 0 |
 |---|---|---|---|---|---|---|---|

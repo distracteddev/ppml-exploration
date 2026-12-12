@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import time
 from functools import partial
 
@@ -97,7 +98,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--verify", action="store_true", help="check the model against the generator's ground truth")
     ap.add_argument("--tradeoff", action="store_true",
                     help="sweep DP settings over several seeds and compare privacy with accuracy "
-                         "(uses each sigma's own rounds and per-device cap; --rounds and --max-rounds-per-device are ignored)")
+                         "(uses each sigma's own rounds and per-device cap, seeds 0..N-1 and --sigmas; "
+                         "--rounds, --max-rounds-per-device, --noise, --seed and --eval-every are ignored)")
     ap.add_argument("--sigmas", default="0,1,2,3", help="with --tradeoff: noise multipliers to compare (0 = no DP)")
     ap.add_argument("--seeds", type=int, default=5, help="with --tradeoff: seeds per setting, 0..N-1")
     a = ap.parse_args(argv)
@@ -125,6 +127,9 @@ def main(argv: list[str] | None = None) -> None:
             sigmas = [float(s) for s in a.sigmas.split(",")]
         except ValueError:
             ap.error(f"--sigmas must be comma-separated numbers, not {a.sigmas!r}")
+        if not all(math.isfinite(s) and s >= 0 for s in sigmas):
+            # Checked here, not in the workers, so a bad value fails before minutes of training.
+            ap.error(f"--sigmas must be finite and >= 0, not {a.sigmas!r}")
         if a.seeds < 1:
             ap.error("--seeds must be at least 1")
         t0 = time.time()
